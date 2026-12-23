@@ -1,0 +1,26 @@
+# Build outputs (publish nyx.iso / nyx.elf via GitHub Releases)
+build/
+build/nyx_disk.img
+*.o
+*.elf
+*.iso
+*.bin
+*.log
+*.ppm
+
+# Downloaded bootloader binaries (cloned automatically by `make iso`)
+limine/
+
+# Keep documentation screenshots & media tracked (ignore oversized >100 MB raw MP4)
+!docs/
+!docs/screenshots/
+!docs/screenshots/*
+!docs/media/
+docs/media/nyx-v3-demo.mp4
+
+# Editors / OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
