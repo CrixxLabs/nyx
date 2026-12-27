@@ -11,6 +11,7 @@
 #include "audio.h"
 #include "config.h"
 #include "caps.h"
+#include "sched.h"
 #include "privacy.h"
 #include "spotlight.h"
 #include "setup.h"
@@ -56,6 +57,8 @@ static int    g_cli_x = 0, g_cli_w = 38;
 static int    g_pwr_x = 0, g_pwr_w = 42;
 static int    g_srch_x = 0, g_srch_w = 54;
 static int    g_gh_x = 0, g_gh_w = 54;
+static int    g_priv_x = 0, g_priv_w = 0, g_priv_pid = -1;
+static uint64_t g_priv_cap = 0;
 static int    g_cc_trig_x = 0, g_cc_trig_w = 0;
 static int    g_menu_x[3], g_menu_w[3];
 static int    g_pm_x = 0, g_pm_y = 38, g_pm_w = 144, g_pm_h = 74;
@@ -356,6 +359,23 @@ static void draw_topbar(int mx, int my) {
     gfx_rounded_rect(g_srch_x, 5, g_srch_w, 22, 6, spotlight_is_open() ? acc_soft : OG_SURFACE_ELEVATED, 225);
     gfx_rounded_outline(g_srch_x, 5, g_srch_w, 22, 6, spotlight_is_open() ? acc : OG_BORDER_SUBTLE);
     gfx_text(g_srch_x + 8, 8, "Search", OG_TEXT, &g_font_ui);
+
+    /* Quiet Active Privacy Pill (kernel-driven; click to revoke immediately) */
+    char pill[40];
+    g_priv_w = 0; g_priv_pid = -1; g_priv_cap = 0;
+    if (perm_get_active_pill(pill, sizeof(pill), &g_priv_pid, &g_priv_cap)) {
+        int pw = gfx_text_measure(pill, &g_font_ui_bold) + 26;
+        if (pw > 180) pw = 180;
+        int px = g_srch_x - pw - 6;
+        if (px > mx_pos + 8) {
+            g_priv_x = px; g_priv_w = pw;
+            uint32_t pc = (g_priv_cap & CAP_NET) ? 0xFF2855 : 0x38BDF8;
+            gfx_rounded_rect(px, 5, pw, 22, 11, (g_priv_cap & CAP_NET) ? 0x3A0A14 : 0x0E2433, 235);
+            gfx_rounded_outline(px, 5, pw, 22, 11, pc);
+            gfx_circle_aa(px + 10, 16, 3, pc, 255);
+            gfx_text_clipped(px + 18, 8, pw - 24, pill, OG_TEXT, &g_font_ui_bold);
+        }
+    }
 }
 
 static void draw_menu_dropdown(int mx, int my) {
@@ -492,50 +512,61 @@ static void draw_perm_modal(int mx, int my) {
     const perm_req_t *r = perm_peek();
     if (!r) return;
 
-    int mw = 460, mh = 186;
-    int mx0 = (gfx_width() - mw) / 2;
-    int my0 = 72;
+    uint64_t guard_ms = 0;
+    int guarded = perm_is_guard_active(&guard_ms);
 
-    gfx_shadow_rounded(mx0, my0, mw, mh, 14, 14, 155);
+    /* Unspoofable top layer: dim entire desktop behind the system sheet */
+    gfx_rect_alpha(0, 0, gfx_width(), gfx_height(), 0x040407, 175);
+
+    int mw = 468, mh = 196;
+    int mx0 = (gfx_width() - mw) / 2;
+    int my0 = (gfx_height() - mh) / 3;
+
+    gfx_shadow_rounded(mx0, my0, mw, mh, 14, 16, 170);
     gfx_blur_rect(mx0, my0, mw, mh, 5);
-    gfx_rounded_rect(mx0, my0, mw, mh, 14, OG_SURFACE_GLASS, 242);
+    gfx_rounded_rect(mx0, my0, mw, mh, 14, OG_SURFACE_GLASS, 246);
     gfx_rounded_outline(mx0, my0, mw, mh, 14, r->ghost_blocked ? 0xFBBF24 : og_accent());
 
     gfx_circle_aa(mx0 + 26, my0 + 28, 6, r->ghost_blocked ? 0xFBBF24 : og_accent_glow(), 255);
     gfx_text(mx0 + 40, my0 + 20, r->ghost_blocked ? "Blocked by Ghost Mode" : "Permission Request",
              OG_TEXT, &g_font_ui_bold);
+    if (guarded) {
+        gfx_text(mx0 + mw - 122, my0 + 22, "Guard: wait", 0xFBBF24, &g_font_mono);
+    } else {
+        gfx_text(mx0 + mw - 132, my0 + 22, "SYSTEM SHEET", OG_TEXT_DIM, &g_font_mono);
+    }
 
-    gfx_text(mx0 + 24, my0 + 54, r->task_name, og_accent_glow(), &g_font_ui_bold);
-    gfx_text(mx0 + 24 + gfx_text_measure(r->task_name, &g_font_ui_bold) + 6, my0 + 54,
+    gfx_text(mx0 + 24, my0 + 56, r->task_name, og_accent_glow(), &g_font_ui_bold);
+    gfx_text(mx0 + 24 + gfx_text_measure(r->task_name, &g_font_ui_bold) + 6, my0 + 56,
              "requested", OG_TEXT_MUTED, &g_font_ui);
-    gfx_text(mx0 + 24, my0 + 76, caps_bit_name(r->requested_cap), 0x38BDF8, &g_font_mono);
-    gfx_text(mx0 + 160, my0 + 76, r->reason, OG_TEXT_MUTED, &g_font_mono);
-    gfx_text(mx0 + 24, my0 + 102,
+    gfx_text(mx0 + 24, my0 + 80, caps_bit_name(r->requested_cap), 0x38BDF8, &g_font_mono);
+    gfx_text(mx0 + 164, my0 + 80, r->reason, OG_TEXT_MUTED, &g_font_mono);
+    gfx_text(mx0 + 24, my0 + 106,
              r->ghost_blocked ? "Ghost Mode is active. Network access cannot be granted."
-                              : "Call was denied (-EPERM). Grant access for next attempt?",
+                              : "Call was denied (-EPERM). Grant for next attempt?",
              OG_TEXT_MUTED, &g_font_ui);
 
-    int by = my0 + mh - 46;
+    int by = my0 + mh - 48;
     if (r->ghost_blocked) {
-        int hov = (mx >= mx0 + mw - 124 && mx < mx0 + mw - 24 && my >= by && my < by + 30);
-        gfx_rounded_rect(mx0 + mw - 124, by, 100, 30, 7, hov ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, 240);
-        gfx_rounded_outline(mx0 + mw - 124, by, 100, 30, 7, 0xFBBF24);
-        gfx_text(mx0 + mw - 86, by + 7, "OK", OG_TEXT, &g_font_ui_bold);
+        int hov = (!guarded && mx >= mx0 + mw - 124 && mx < mx0 + mw - 24 && my >= by && my < by + 32);
+        gfx_rounded_rect(mx0 + mw - 124, by, 100, 32, 7, hov ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, guarded ? 130 : 240);
+        gfx_rounded_outline(mx0 + mw - 124, by, 100, 32, 7, guarded ? OG_BORDER_SUBTLE : 0xFBBF24);
+        gfx_text(mx0 + mw - 84, by + 8, "OK", guarded ? OG_TEXT_DIM : OG_TEXT, &g_font_ui_bold);
     } else {
-        int h1 = (mx >= mx0 + 24 && mx < mx0 + 144 && my >= by && my < by + 30);
-        int h2 = (mx >= mx0 + 156 && mx < mx0 + 292 && my >= by && my < by + 30);
-        int h3 = (mx >= mx0 + 304 && mx < mx0 + 436 && my >= by && my < by + 30);
-        gfx_rounded_rect(mx0 + 24, by, 120, 30, 7, h1 ? og_accent_glow() : og_accent_soft(), 240);
-        gfx_rounded_outline(mx0 + 24, by, 120, 30, 7, og_accent());
-        gfx_text(mx0 + 46, by + 7, "Allow Once", OG_TEXT, &g_font_ui_bold);
+        int h1 = (!guarded && mx >= mx0 + 24 && mx < mx0 + 148 && my >= by && my < by + 32);
+        int h2 = (!guarded && mx >= mx0 + 160 && mx < mx0 + 300 && my >= by && my < by + 32);
+        int h3 = (!guarded && mx >= mx0 + 312 && mx < mx0 + 444 && my >= by && my < by + 32);
+        gfx_rounded_rect(mx0 + 24, by, 124, 32, 7, h1 ? og_accent_glow() : og_accent_soft(), guarded ? 120 : 240);
+        gfx_rounded_outline(mx0 + 24, by, 124, 32, 7, guarded ? OG_BORDER_SUBTLE : og_accent());
+        gfx_text(mx0 + 48, by + 8, "Allow Once", guarded ? OG_TEXT_DIM : OG_TEXT, &g_font_ui_bold);
 
-        gfx_rounded_rect(mx0 + 156, by, 136, 30, 7, h2 ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, 240);
-        gfx_rounded_outline(mx0 + 156, by, 136, 30, 7, 0x38BDF8);
-        gfx_text(mx0 + 174, by + 7, "Allow Session", OG_TEXT, &g_font_ui_bold);
+        gfx_rounded_rect(mx0 + 160, by, 140, 32, 7, h2 ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, guarded ? 120 : 240);
+        gfx_rounded_outline(mx0 + 160, by, 140, 32, 7, guarded ? OG_BORDER_SUBTLE : 0x38BDF8);
+        gfx_text(mx0 + 188, by + 8, "While Open", guarded ? OG_TEXT_DIM : OG_TEXT, &g_font_ui_bold);
 
-        gfx_rounded_rect(mx0 + 304, by, 132, 30, 7, h3 ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, 240);
-        gfx_rounded_outline(mx0 + 304, by, 132, 30, 7, OG_BORDER_LIGHT);
-        gfx_text(mx0 + 350, by + 7, "Deny", OG_TEXT, &g_font_ui_bold);
+        gfx_rounded_rect(mx0 + 312, by, 132, 32, 7, h3 ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, guarded ? 120 : 240);
+        gfx_rounded_outline(mx0 + 312, by, 132, 32, 7, guarded ? OG_BORDER_SUBTLE : OG_BORDER_LIGHT);
+        gfx_text(mx0 + 360, by + 8, "Deny", guarded ? OG_TEXT_DIM : OG_TEXT, &g_font_ui_bold);
     }
 }
 
@@ -789,9 +820,10 @@ static void render_frame(int mx, int my) {
     draw_menu_dropdown(mx, my);
     draw_control_center(mx, my);
     draw_power_menu(mx, my);
-    draw_perm_modal(mx, my);
     spotlight_draw(mx, my);
     if (setup_is_active()) setup_draw(mx, my);
+    /* Unspoofable compositor-owned sheet above apps, menus, and Spotlight */
+    draw_perm_modal(mx, my);
     if (g_locked)          draw_lock_screen(mx, my);
 
     gfx_cursor_draw_cached(mx, my);
@@ -814,23 +846,29 @@ static void handle_mouse_press(int mx, int my) {
     if (setup_is_active()) { setup_handle_click(mx, my); return; }
     if (spotlight_is_open()) { spotlight_handle_click(mx, my); return; }
 
-    /* Non-blocking Permission Request modal */
+    /* Non-blocking unspoofable Permission Request modal (with 500 ms clickjack guard) */
     const perm_req_t *pr = perm_peek();
     if (pr) {
-        int mw = 460, mh = 186, mx0 = (gfx_width() - mw) / 2, my0 = 72, by = my0 + mh - 46;
+        if (perm_is_guard_active(0)) {
+            g_dirty = 1;
+            return; /* Swallow all clicks during first 500 ms */
+        }
+        int mw = 468, mh = 196;
+        int mx0 = (gfx_width() - mw) / 2, my0 = (gfx_height() - mh) / 3;
+        int by = my0 + mh - 48;
         if (mx >= mx0 && mx < mx0 + mw && my >= my0 && my < my0 + mh) {
             if (pr->ghost_blocked) {
-                if (mx >= mx0 + mw - 124 && mx < mx0 + mw - 24 && my >= by && my < by + 30) perm_resolve_deny();
+                if (mx >= mx0 + mw - 124 && mx < mx0 + mw - 24 && my >= by && my < by + 32) perm_resolve_deny();
             } else {
-                if (my >= by && my < by + 30) {
-                    if (mx >= mx0 + 24 && mx < mx0 + 144) perm_resolve_allow_once();
-                    else if (mx >= mx0 + 156 && mx < mx0 + 292) perm_resolve_allow_session();
-                    else if (mx >= mx0 + 304 && mx < mx0 + 436) perm_resolve_deny();
+                if (my >= by && my < by + 32) {
+                    if (mx >= mx0 + 24 && mx < mx0 + 148) perm_resolve_allow_once();
+                    else if (mx >= mx0 + 160 && mx < mx0 + 300) perm_resolve_allow_session();
+                    else if (mx >= mx0 + 312 && mx < mx0 + 444) perm_resolve_deny();
                 }
             }
             g_dirty = 1;
-            return;
         }
+        return; /* Modal swallows clicks outside itself while active */
     }
 
     /* Menu bar dropdowns */
@@ -923,6 +961,13 @@ static void handle_mouse_press(int mx, int my) {
                 g_menu_open = (g_menu_open == i + 1) ? 0 : (i + 1);
                 g_cc_open = 0; g_pwr_open = 0; g_dirty = 1; return;
             }
+        }
+        if (g_priv_w > 0 && mx >= g_priv_x && mx < g_priv_x + g_priv_w) {
+            if (g_priv_pid > 0 && g_priv_cap != 0) {
+                (void)task_revoke_cap(g_priv_pid, g_priv_cap);
+            }
+            g_dirty = 1;
+            return;
         }
         if (mx >= g_srch_x && mx < g_srch_x + g_srch_w) { spotlight_toggle(); return; }
         if (mx >= g_gh_x && mx < g_gh_x + g_gh_w) { ghost_mode_set(!ghost_mode_enabled()); g_dirty = 1; return; }

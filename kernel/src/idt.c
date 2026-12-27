@@ -209,7 +209,47 @@ static void panic_exception(struct interrupt_frame *frame) {
         __asm__ volatile ("movq %%cr2, %0" : "=r"(cr2));
     }
 
-    /* Serial panic report */
+    /* Ring 3 fault isolation: kill ONLY the offending user task, keep kernel/desktop alive */
+    if ((frame->cs & 3ULL) == 3ULL) {
+        const task_t *self = sched_get_current_task();
+        serial_print("[FAULT] Ring 3 pid=");
+        serial_print_dec(self ? self->id : 0);
+        serial_print(" (");
+        serial_print(self ? self->name : "?");
+        serial_print(") ");
+        serial_print(name);
+        serial_print(" vec=");
+        serial_print_dec(frame->vector);
+        serial_print(" err=");
+        serial_print_hex(frame->error_code);
+        serial_print(" rip=");
+        serial_print_hex(frame->rip);
+        if (frame->vector == 14) {
+            serial_print(" cr2=");
+            serial_print_hex(cr2);
+        }
+        serial_print(" - killed\n");
+
+        fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
+        fb_print("  [FAULT]");
+        fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
+        fb_print(" Ring 3 pid=");
+        fb_print_dec(self ? self->id : 0);
+        fb_print(" (");
+        fb_print(self ? self->name : "?");
+        fb_print(") ");
+        fb_print(name);
+        if (frame->vector == 14) {
+            fb_print(" cr2=");
+            fb_print_hex(cr2);
+        }
+        fb_print(" - killed\n");
+
+        task_exit();
+        return;
+    }
+
+    /* Serial panic report (Ring 0 kernel fault) */
     serial_print("\n[FATAL] CPU EXCEPTION: ");
     serial_print(name);
     serial_print("\n  Vector : ");

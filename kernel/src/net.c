@@ -201,7 +201,9 @@ typedef struct {
 } tcp_conn_t;
 
 static volatile uint8_t *g_mmio      = NULL;
+static const pci_device_t *g_e1000_dev = NULL;
 static int               g_net_up    = 0;
+static int               g_ghost_hw  = 0;
 static uint8_t           g_mac[6];
 
 static e1000_rx_desc_t  *g_rx_descs  = NULL;
@@ -327,7 +329,7 @@ static void e1000_read_mac(void) {
 
 static int e1000_send_raw(const void *frame, size_t len) {
     /* Layer 3 Ghost Mode: hardware driver TX kill-switch */
-    if (ghost_mode_enabled()) {
+    if (ghost_mode_enabled() || g_ghost_hw) {
         ghost_record_drop();
         serial_print("[DENY] ghost_mode=ON e1000_send_raw dropped frame\n");
         return -1;
@@ -672,6 +674,7 @@ int net_init(void) {
     const pci_device_t *dev = pci_find_device(E1000_VENDOR_ID, E1000_DEVICE_ID);
     if (!dev) return -1;
 
+    g_e1000_dev = dev;
     pci_enable_bus_master(dev);
     uint64_t bar0_phys = (uint64_t)(dev->bar0 & ~0x0FU);
     if (bar0_phys == 0) return -1;
@@ -738,11 +741,36 @@ int net_init(void) {
 
     g_rx_cur = 0;
     g_tx_cur = 0;
+    g_ghost_hw = 0;
     g_net_up = 1;
     return 0;
 }
 
-int net_is_up(void)               { return g_net_up; }
+void net_set_ghost_hw(int ghost_on) {
+    if (!g_net_up || !g_mmio || !g_e1000_dev) {
+        return;
+    }
+    if (ghost_on) {
+        uint32_t rctl = mmio_read(REG_RCTL);
+        uint32_t tctl = mmio_read(REG_TCTL);
+        mmio_write(REG_RCTL, rctl & ~RCTL_EN);
+        mmio_write(REG_TCTL, tctl & ~TCTL_EN);
+        pci_set_bus_master(g_e1000_dev, 0);
+        g_ghost_hw = 1;
+        serial_print("[GHOST] E1000 RX/TX & PCI Bus Master DISABLED\n");
+    } else {
+        pci_set_bus_master(g_e1000_dev, 1);
+        uint32_t rctl = mmio_read(REG_RCTL);
+        uint32_t tctl = mmio_read(REG_TCTL);
+        mmio_write(REG_RCTL, rctl | RCTL_EN | RCTL_BAM | RCTL_SECRC);
+        mmio_write(REG_TCTL, tctl | TCTL_EN | TCTL_PSP);
+        g_ghost_hw = 0;
+        serial_print("[GHOST] E1000 RX/TX & PCI Bus Master RESTORED\n");
+    }
+}
+
+int net_is_ghost_hw_disabled(void) { return g_ghost_hw; }
+int net_is_up(void)                { return g_net_up; }
 void net_get_mac(uint8_t out[6])  { memcpy(out, g_mac, 6); }
 uint32_t net_get_ip(void)         { return NYX_IP_ADDR; }
 uint32_t net_get_gateway(void)    { return NYX_GATEWAY_IP; }

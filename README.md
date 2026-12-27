@@ -1,13 +1,35 @@
-# Nyx OS — v4.0 (Liquid Glass & Interactive Capability Privacy)
+# Nyx OS — v4.1 (Hardening, Unspoofable Privacy & "Mallory" Proof)
 
 > **Privacy by Capability. Isolation by Hardware. Speed by Minimalism.**
 > A standalone, bare-metal, 64-bit, privacy-first operating system engineered from scratch in C and x86_64 Assembly on the Limine boot protocol by **CrixxLabs**.
 
-**`x86_64 Bare Metal`** · **`Liquid Glass UI`** · **`Spotlight (Ctrl+Space)`** · **`3-Layer Ghost Mode`** · **`NyxFS v2`** · **`Ring-Buffer Pipes`** · **`ChaCha20 + HMAC Vault`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
+**`x86_64 Bare Metal`** · **`SMEP / SMAP / NX / WP / FMASK`** · **`W^X Audited`** · **`E1000 Bus-Master Ghost Mode`** · **`Mallory Verified`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
 
 ---
 
-## What's New in `v4.0` — Liquid Glass & Interactive Capability Privacy
+## What's New in `v4.1` — Hardening, Unspoofable Privacy & "Mallory" Proof
+
+> Full security boundary analysis, honest limitations, and non-goals: **[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)**
+
+- **Ring Boundary Hardening (`kernel/arch/x86_64/hardening.c`)**:
+  - CPUID-gated **`CR0.WP`**, **`IA32_EFER.NXE`**, **`CR4.SMEP`**, **`CR4.SMAP`**, and **`CR4.UMIP`** (zero `#GP` on older CPUs).
+  - **`W^X` Page-Table Audit** (`hardening_audit_wx()`) + `VMM_FLAG_NX` enforced on all non-`PF_X` ELF segments and user stacks (`user_wx=0, ktext_wx=0`).
+  - **SYSCALL Boundary Safety**: `IA32_FMASK=0x00040700` clears `AC | DF | IF | TF` on entry; canonical return-`RIP` (`%rcx`) validation before `SYSRET`; every Ring 3 pointer passes through `copy_from_user()` / `copy_to_user()` / `copy_cstr_from_user()` with mapped user-page checks and `STAC`/`CLAC`.
+  - **Ring 3 Fault Isolation (`idt.c`)**: CPU exceptions from `CPL=3` terminate **only** the offending user task instead of halting the kernel or desktop.
+- **Memory Hygiene & Hardware Ghost Mode (`pmm.c`, `heap.c`, `net.c`, `pci.c`)**:
+  - `pmm_free_page()` wipes every freed 4 KiB frame via volatile `crypto_memzero()` before returning it to the pool.
+  - Kernel heap allocations carry **head + tail canaries** verified on `kmalloc()` and `kfree()` with loud `[FATAL][HEAP]` COM1 reporting.
+  - **Ghost Mode** now also clears Intel E1000 **`RCTL.EN`**, **`TCTL.EN`**, and the **PCI Command Register `Bus Master` bit** (silencing DMA) and restores them cleanly on disable.
+- **Active Privacy Pill & Unspoofable Permission Sheet (`privacy.c`, `wm.c`)**:
+  - Top menu bar capsule driven directly by live kernel capability state (e.g. `mallory - NET`); clicking revokes that grant immediately.
+  - Permission Request sheet dims the desktop on a compositor-owned top layer and enforces a **500 ms (`50` PIT tick) anti-clickjack guard** ignoring premature clicks. `While Open` grants auto-revoke on task exit/kill.
+- **Hostile Regression App (`/bin/mallory.elf`, `user/mallory.c`)**:
+  - Verified in QEMU with `-cpu qemu64,+smep,+smap` and host `-object filter-dump` pcap capture:
+    - `mallory mem` -> `#PF` at `cr2=0xFFFFFFFF80000000`, killed **only** `mallory`, `nyx>` shell stayed alive.
+    - `mallory vault` -> `-EPERM` (`[DENY] missing=CAP_FS_READ`).
+    - `mallory beacon` & `ghost on` + `mallory beacon grant-net` -> 3/3 UDP beacons blocked, pcap remained **`24` bytes** (empty header only).
+
+## What Shipped in `v4.0` — Liquid Glass & Interactive Capability Privacy
 
 - **Freestanding Crypto Core & Authenticated `Nyx Vault` (`crypto.c`, `NYXVLT01`)**:
   - Pure freestanding **SHA-256** (FIPS 180-4), **HMAC-SHA256** (RFC 2104), **ChaCha20** (RFC 8439), and **PBKDF2-HMAC-SHA256** (2048 rounds, 16-byte salt), plus volatile `crypto_memzero()` and constant-time MAC comparison.
@@ -88,17 +110,19 @@
 
 ---
 
-## Target Hardware & Footprint Invariants (`v4.0`)
+## Target Hardware & Footprint Invariants (`v4.1`)
 
 | Artifact / Runtime Telemetry | Measured Value | Engineering Target |
 | :--- | :--- | :--- |
-| Kernel ELF (`build/nyx.elf`) | **`324K`** | Minimal freestanding higher-half ELF |
-| Bootable ISO (`build/nyx.iso`) | **`4.3M`** (`2175` sectors) | Compact hybrid BIOS + UEFI Live ISO |
+| Kernel ELF (`build/nyx.elf`) | **`345K`** | Minimal freestanding higher-half ELF |
+| Bootable ISO (`build/nyx.iso`) | **`4.3M`** (`2186` sectors) | Compact hybrid BIOS + UEFI Live ISO |
 | Persistent Disk (`build/nyx_disk.img`) | **`8.0M`** (raw ATA IDE) | Survives reboots (`NYXFS002`, auto-migrates `NYXFS001`) |
 | `build/user/hello.elf` | **`9.6K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/sysstat.elf` | **`9.5K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/nyxcat.elf` | **`9.3K`** | Static freestanding Ring 3 C binary (`libnyx`) |
+| `build/user/mallory.elf` | **`11K`** | Hostile Ring 3 regression binary (`mem` / `vault` / `beacon`) |
 | Idle Physical RAM (desktop) | **`~8 / 253 MB`** (`245 MB` free) | `< 300 MB` (hard ceiling `< 800 MB`) |
+| Ghost Mode pcap check | **`24 bytes`** | Empty pcap header only (0 leaked frames) |
 | Compiler Hygiene | **`0 warnings`** | `-std=gnu11 -O2 -Wall -Wextra -Werror` |
 
 *(Tip: To replay the first-boot OOBE Setup Wizard on persistent disk, delete `build/nyx_disk.img` or run `setup` in Terminal.)*

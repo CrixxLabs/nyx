@@ -1,4 +1,4 @@
-# Nyx OS (CrixxLabs/nyx) — v4.0 Build System
+# Nyx OS (CrixxLabs/nyx) - v4.1 Build System
 
 BUILD_DIR    := build
 USER_OUT_DIR := $(BUILD_DIR)/user
@@ -23,11 +23,13 @@ QEMU_FLAGS   := -cdrom $(ISO_IMAGE) \
 
 # Kernel sources
 C_SRCS       := $(wildcard kernel/src/*.c)
+ARCH_SRCS    := $(wildcard kernel/arch/x86_64/*.c)
 ASM_SRCS     := $(wildcard kernel/src/*.S)
-HEADERS      := $(wildcard kernel/include/*.h)
+HEADERS      := $(wildcard kernel/include/*.h) $(wildcard kernel/arch/x86_64/*.h)
 C_OBJS       := $(patsubst kernel/src/%.c,$(BUILD_DIR)/obj/%.o,$(C_SRCS))
+ARCH_OBJS    := $(patsubst kernel/arch/x86_64/%.c,$(BUILD_DIR)/obj/arch_%.o,$(ARCH_SRCS))
 ASM_OBJS     := $(patsubst kernel/src/%.S,$(BUILD_DIR)/obj/%.S.o,$(ASM_SRCS))
-OBJS         := $(C_OBJS) $(ASM_OBJS)
+OBJS         := $(C_OBJS) $(ARCH_OBJS) $(ASM_OBJS)
 
 # Userland libnyx SDK + standalone C ELF64 programs (user/*.c -> build/user/*.elf)
 LIBNYX_HDR   := user/libnyx/nyx.h
@@ -55,7 +57,8 @@ CFLAGS       := -std=gnu11 -O2 -Wall -Wextra -Werror -pipe \
                 -mno-sse2 \
                 -mno-red-zone \
                 -mcmodel=kernel \
-                -Ikernel/include
+                -Ikernel/include \
+                -Ikernel/arch/x86_64
 
 USER_CFLAGS  := -std=gnu11 -O2 -Wall -Wextra -Werror -pipe \
                 -ffreestanding \
@@ -114,6 +117,10 @@ $(BUILD_DIR)/obj/embedded_elf.S.o: kernel/src/embedded_elf.S $(USER_ELFS)
 	@mkdir -p $(dir $@)
 	$(CC) -m64 -Wa,--noexecstack -c $< -o $@
 
+$(BUILD_DIR)/obj/arch_%.o: kernel/arch/x86_64/%.c $(HEADERS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
 $(BUILD_DIR)/obj/%.o: kernel/src/%.c $(HEADERS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -170,7 +177,7 @@ run: iso
 
 release: clean iso
 	@echo ""
-	@echo "=== Nyx OS v4.0 Release Artifacts (CrixxLabs/nyx) ==="
+	@echo "=== Nyx OS v4.1 Release Artifacts (CrixxLabs/nyx) ==="
 	@ls -lh $(KERNEL_ELF) $(ISO_IMAGE) $(DISK_IMAGE) $(USER_ELFS)
 	@echo "====================================================="
 

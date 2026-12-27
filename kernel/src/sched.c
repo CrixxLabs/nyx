@@ -1,6 +1,8 @@
 #include "sched.h"
 #include "pmm.h"
 #include "vmm.h"
+#include "hardening.h"
+#include "privacy.h"
 #include "gdt.h"
 #include "syscall.h"
 #include "caps.h"
@@ -51,6 +53,12 @@ static void update_kernel_stack_targets(const task_t *t) {
 
 static void free_task_resources(task_t *t) {
     uint64_t k_pml4 = vmm_get_kernel_pml4();
+
+    if (t->id > 0) {
+        /* Auto-revoke any Allow Once / While Open grants when task exits/reclaims */
+        perm_revoke_pid_grants((int)t->id);
+        t->caps &= ~CAP_ALL_USER;
+    }
 
     if (t->is_user && t->pml4_phys != 0) {
         /* 1. Unmap and free all leaf physical pages belonging to this process */
@@ -183,6 +191,7 @@ void sched_init(void) {
         g_tasks[i].user_map_count   = 0;
         g_tasks[i].user_rip         = 0;
         g_tasks[i].user_rsp         = 0;
+        g_tasks[i].cmdline[0]       = '\0';
         g_tasks[i].entry            = NULL;
     }
 
@@ -235,6 +244,7 @@ int task_create(const char *name, void (*entry)(void)) {
     t->user_map_count   = 0;
     t->user_rip         = 0;
     t->user_rsp         = 0;
+    t->cmdline[0]       = '\0';
     t->entry            = entry;
 
     setup_initial_kernel_frame(t, task_entry_trampoline);
@@ -291,11 +301,13 @@ int task_create_user(const char *name, const void *code_blob, size_t code_size, 
         goto fail_blob;
     }
 
+    uint64_t stack_flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_USER |
+                           (hardening_has_nx() ? VMM_FLAG_NX : 0);
     for (size_t p = 0; p < USER_STACK_PAGES; p++) {
         if (vmm_map_page(user_pml4,
                          stack_virt + p * PAGE_SIZE,
                          (uint64_t)ustack_phys + p * PAGE_SIZE,
-                         VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_USER) != 0) {
+                         stack_flags) != 0) {
             goto fail_blob;
         }
     }
@@ -347,7 +359,7 @@ fail_blob:
 
 int task_create_user_mapped(const char *name, uint64_t pml4_phys, uint64_t entry_rip,
                             const user_page_map_t *maps, size_t map_count,
-                            uint64_t caps) {
+                            uint64_t caps, const char *cmdline) {
     if (!g_sched_enabled || pml4_phys == 0 || !maps || map_count == 0 ||
         map_count + USER_STACK_PAGES > MAX_USER_MAP_PAGES) {
         return -1;
@@ -380,11 +392,13 @@ int task_create_user_mapped(const char *name, uint64_t pml4_phys, uint64_t entry
         return -1;
     }
 
+    uint64_t stack_flags = VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_USER |
+                           (hardening_has_nx() ? VMM_FLAG_NX : 0);
     for (size_t p = 0; p < USER_STACK_PAGES; p++) {
         if (vmm_map_page(pml4_phys,
                          stack_virt + p * PAGE_SIZE,
                          (uint64_t)ustack_phys + p * PAGE_SIZE,
-                         VMM_FLAG_PRESENT | VMM_FLAG_WRITE | VMM_FLAG_USER) != 0) {
+                         stack_flags) != 0) {
             for (size_t q = 0; q < USER_STACK_PAGES; q++) {
                 pmm_free_page((void *)((uint64_t)ustack_phys + q * PAGE_SIZE));
             }
@@ -423,6 +437,7 @@ int task_create_user_mapped(const char *name, uint64_t pml4_phys, uint64_t entry
     }
     t->user_rip         = entry_rip;
     t->user_rsp         = stack_virt + ((uint64_t)USER_STACK_PAGES * PAGE_SIZE);
+    copy_name(t->cmdline, cmdline ? cmdline : "", sizeof(t->cmdline));
     t->entry            = NULL;
 
     setup_initial_kernel_frame(t, task_entry_trampoline);
@@ -458,6 +473,10 @@ void task_exit(void) {
     }
 
     g_tasks[g_current_idx].state = TASK_DEAD;
+    if (g_tasks[g_current_idx].id > 0) {
+        perm_revoke_pid_grants((int)g_tasks[g_current_idx].id);
+        g_tasks[g_current_idx].caps &= ~CAP_ALL_USER;
+    }
     for (;;) {
         sched_pick_and_switch();
         __asm__ volatile ("sti; hlt; cli");
@@ -478,6 +497,8 @@ int task_kill(int pid) {
                 return -1;
             }
             g_tasks[i].state = TASK_DEAD;
+            perm_revoke_pid_grants(pid);
+            g_tasks[i].caps &= ~CAP_ALL_USER;
             irq_restore(flags);
             return 0;
         }
@@ -494,6 +515,21 @@ void task_revoke_cap_all(uint64_t cap) {
         }
     }
     irq_restore(flags);
+}
+
+int task_revoke_cap(int pid, uint64_t cap) {
+    if (pid <= 0) return -1;
+    uint64_t flags = irq_save_disable();
+    for (size_t i = 1; i < MAX_TASKS; i++) {
+        if ((int)g_tasks[i].id == pid && g_tasks[i].state != TASK_UNUSED &&
+            !(g_tasks[i].caps & CAP_ADMIN)) {
+            g_tasks[i].caps &= ~cap;
+            irq_restore(flags);
+            return 0;
+        }
+    }
+    irq_restore(flags);
+    return -1;
 }
 
 int task_grant_cap(int pid, uint64_t cap) {

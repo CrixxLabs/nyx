@@ -43,3 +43,12 @@ int64_t nyx_net_ping(uint32_t ip_host_order) {
 uint64_t nyx_get_pid(void) {
     return (uint64_t)nyx_syscall3(SYS_GET_PID, 0, 0, 0);
 }
+
+int64_t nyx_net_udp_send(uint32_t dst_ip_host, uint16_t dst_port, const void *buf, size_t len) {
+    uint64_t packed = (uint64_t)dst_ip_host | ((uint64_t)dst_port << 32);
+    return nyx_syscall3(SYS_NET_UDP_SEND, packed, (uint64_t)buf, (uint64_t)len);
+}
+
+int64_t nyx_get_args(char *buf, size_t max_len) {
+    return nyx_syscall3(SYS_GET_ARGS, (uint64_t)buf, (uint64_t)max_len, 0);
+}

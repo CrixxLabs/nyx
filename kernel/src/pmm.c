@@ -1,4 +1,5 @@
 #include "pmm.h"
+#include "crypto.h"
 
 extern void *memset(void *s, int c, size_t n);
 
@@ -214,6 +215,9 @@ void pmm_free_page(void *phys_addr) {
     if (!bitmap_test(page)) {
         return;
     }
+
+    /* Securely zero freed frame before returning to free pool */
+    crypto_memzero((void *)(addr + g_hhdm_offset), PAGE_SIZE);
 
     bitmap_clear(page);
     g_free_pages++;

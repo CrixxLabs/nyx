@@ -3,6 +3,7 @@
 #include "heap.h"
 #include "pmm.h"
 #include "vmm.h"
+#include "hardening.h"
 #include "sched.h"
 
 #define ELF_MAX_FILE_SIZE (64U * 1024U)
@@ -43,6 +44,10 @@ static void cleanup_elf_maps(uint64_t user_pml4, user_page_map_t *maps, size_t c
 }
 
 int elf_load_and_spawn(const char *path, uint64_t caps) {
+    return elf_load_and_spawn_args(path, caps, NULL);
+}
+
+int elf_load_and_spawn_args(const char *path, uint64_t caps, const char *cmdline) {
     if (!path) {
         return -1;
     }
@@ -116,7 +121,8 @@ int elf_load_and_spawn(const char *path, uint64_t caps) {
         uint64_t page_start = ph->p_vaddr & ~(PAGE_SIZE - 1);
         uint64_t page_end   = (seg_end + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
         uint64_t vmm_flags  = VMM_FLAG_PRESENT | VMM_FLAG_USER |
-                              ((ph->p_flags & PF_W) ? VMM_FLAG_WRITE : 0);
+                              ((ph->p_flags & PF_W) ? VMM_FLAG_WRITE : 0) |
+                              ((!(ph->p_flags & PF_X) && hardening_has_nx()) ? VMM_FLAG_NX : 0);
 
         for (uint64_t va = page_start; va < page_end; va += PAGE_SIZE) {
             int existing = find_mapped_page(maps, map_count, va);
@@ -175,7 +181,7 @@ int elf_load_and_spawn(const char *path, uint64_t caps) {
     uint64_t entry = eh->e_entry;
     kfree(image);
 
-    int pid = task_create_user_mapped(path_basename(path), pml4, entry, maps, map_count, caps);
+    int pid = task_create_user_mapped(path_basename(path), pml4, entry, maps, map_count, caps, cmdline);
     if (pid < 0) {
         cleanup_elf_maps(pml4, maps, map_count);
         return -1;

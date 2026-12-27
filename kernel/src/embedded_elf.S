@@ -26,4 +26,11 @@ embedded_nyxcat_elf_start:
     .incbin "build/user/nyxcat.elf"
 embedded_nyxcat_elf_end:
 
+.align 16
+.global embedded_mallory_elf_start
+.global embedded_mallory_elf_end
+embedded_mallory_elf_start:
+    .incbin "build/user/mallory.elf"
+embedded_mallory_elf_end:
+
 .section .note.GNU-stack,"",@progbits

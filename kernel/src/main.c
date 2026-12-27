@@ -9,6 +9,7 @@
 #include "pmm.h"
 #include "heap.h"
 #include "vmm.h"
+#include "hardening.h"
 #include "sched.h"
 #include "syscall.h"
 #include "caps.h"
@@ -198,7 +199,7 @@ void kmain(void) {
 
     /* 2. Initialize COM1 serial port for instant QEMU debug output */
     serial_init();
-    serial_print("\n=== NYX OS (CrixxLabs/nyx) v4.0 - Liquid Glass & Interactive Capability Privacy ===\n");
+    serial_print("\n=== NYX OS (CrixxLabs/nyx) v4.1 - Hardening, Unspoofable Privacy & Mallory ===\n");
 
     /* 3. Verify required Limine responses */
     if (!framebuffer_request.response ||
@@ -236,7 +237,7 @@ void kmain(void) {
 
     fb_set_cursor(2, 8);
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("CrixxLabs/nyx  |  v4.0  |  Liquid Glass + Interactive Privacy\n");
+    fb_print("CrixxLabs/nyx  |  v4.1  |  Hardening + Unspoofable Privacy\n");
 
     /* 6. Framebuffer & serial readiness */
     fb_set_cursor(0, 12);
@@ -296,6 +297,21 @@ void kmain(void) {
         print_err_and_halt("VMM 4-level paging initialization/self-test failed.");
     }
     print_ok("VMM online (4-level paging active, map/v2p/unmap verified)");
+
+    hardening_init();
+    hardening_log_status();
+    {
+        uint64_t user_wx = 0, ktext_wx = 0;
+        if (hardening_audit_wx(vmm_get_kernel_pml4(), &user_wx, &ktext_wx) == 0) {
+            serial_print("[OK] W^X audit passed (user_wx=0, ktext_wx=0)\n");
+        } else {
+            serial_print("[WARN] W^X audit found writable+exec pages: user_wx=");
+            serial_print_dec(user_wx);
+            serial_print(" ktext_wx=");
+            serial_print_dec(ktext_wx);
+            serial_print("\n");
+        }
+    }
 
     /* Dedicated 8 KiB fallback rsp0 stack for TSS & initial syscall MSRs */
     void *tss_stack_phys = pmm_alloc_pages(TASK_STACK_PAGES);
@@ -448,6 +464,8 @@ void kmain(void) {
         uint64_t cr3_1 = sched_get_task_pml4(p1);
         uint64_t cr3_2 = sched_get_task_pml4(p2);
         if (p1 > 0 && p2 > 0 && cr3_1 != 0 && cr3_2 != 0 && cr3_1 != cr3_2) {
+            uint64_t u_wx1 = 0, kt_wx1 = 0;
+            (void)hardening_audit_wx(cr3_1, &u_wx1, &kt_wx1);
             serial_print("[OK] CR3 isolation verified: pid");
             serial_print_dec((uint64_t)p1);
             serial_print("=");
@@ -456,7 +474,9 @@ void kmain(void) {
             serial_print_dec((uint64_t)p2);
             serial_print("=");
             serial_print_hex(cr3_2);
-            serial_print("\n");
+            serial_print(" (user_wx=");
+            serial_print_dec(u_wx1);
+            serial_print(")\n");
         }
         while (sched_is_task_alive(p1) || sched_is_task_alive(p2)) {
             task_sleep(1);

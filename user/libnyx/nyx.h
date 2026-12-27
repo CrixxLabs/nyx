@@ -11,8 +11,10 @@
 #define SYS_FS_READ   3
 #define SYS_YIELD     4
 #define SYS_GET_CAPS  5
-#define SYS_NET_PING  6
-#define SYS_GET_PID   7
+#define SYS_NET_PING     6
+#define SYS_GET_PID      7
+#define SYS_NET_UDP_SEND 8
+#define SYS_GET_ARGS     9
 
 /* Capability flags */
 #define CAP_NONE       (0ULL)
@@ -33,6 +35,8 @@ void nyx_yield(void);
 uint64_t nyx_get_caps(void);
 int64_t nyx_net_ping(uint32_t ip_host_order);
 uint64_t nyx_get_pid(void);
+int64_t nyx_net_udp_send(uint32_t dst_ip_host, uint16_t dst_port, const void *buf, size_t len);
+int64_t nyx_get_args(char *buf, size_t max_len);
 
 /* Freestanding helpers */
 size_t nyx_strlen(const char *s);

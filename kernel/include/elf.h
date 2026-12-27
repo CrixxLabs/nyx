@@ -56,5 +56,6 @@ typedef struct {
  * spawns it as a Ring 3 task with the given capability mask.
  * Returns PID (>= 1) on success, -1 on error. */
 int elf_load_and_spawn(const char *path, uint64_t caps);
+int elf_load_and_spawn_args(const char *path, uint64_t caps, const char *cmdline);
 
 #endif /* NYX_ELF_H */

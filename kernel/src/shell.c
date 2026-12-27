@@ -271,7 +271,7 @@ static void cmd_clear(void) {
     fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
     fb_print("NYX");
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("  |  CrixxLabs/nyx  |  v4.0: Liquid Glass + Privacy\n");
+    fb_print("  |  CrixxLabs/nyx  |  v4.1: Hardening + Privacy\n");
 
     fb_set_cursor(0, 5);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
@@ -284,7 +284,7 @@ static void cmd_sysinfo(void) {
 
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx System Information:\n");
     out_str("    OS          : Nyx OS (CrixxLabs/nyx)\n");
-    out_str("    Version     : v4.0 (Liquid Glass + Spotlight + NyxFS v2 + Pipes)\n");
+    out_str("    Version     : v4.1 (Ring Hardening + Ghost HW + Mallory Proof)\n");
     out_str("    Arch        : x86_64 (SYSCALL/SYSRET + TSS + 4-level paging)\n");
     out_str("    Storage     : ");
     if (ata_is_present()) {
@@ -715,6 +715,7 @@ static void cmd_apps(void) {
     out_str("  /bin/hello.elf      CON|CLK|FSR   PID, caps, ticks, /etc/motd\n");
     out_str("  /bin/sysstat.elf    CON|CLK|FSR   Ring 3 isolated CR3 & uptime\n");
     out_str("  /bin/nyxcat.elf     CON|CLK|FSR   Read /etc/nyx.conf via CAP_FS_READ\n");
+    out_str("  /bin/mallory.elf    CON (hostile) Regression: mem / vault / beacon\n");
     out_str("  Nyx Web (Ctrl+W)    CAP_NET       HTTP/1.0 + DNS minimalist browser\n");
     out_str("  Nyx Pad (Ctrl+E)    CAP_FS_RW     Persistent text/code editor\n");
     out_str("  Nyx Calc / Draw     CAP_NONE      Offline calculator & sketch pad\n");
@@ -788,6 +789,39 @@ static void cmd_exec(const char *path) {
         out_str(" Failed to load ELF64 binary: ");
         out_str(path);
         out_str("\n");
+        return;
+    }
+    wait_for_pid(pid);
+}
+
+static void cmd_mallory(const char *args) {
+    while (*args == ' ') args++;
+    if (*args == '\0') {
+        out_str("  Usage: mallory <mem|vault|beacon>\n");
+        return;
+    }
+
+    char mode[32];
+    size_t i = 0;
+    while (args[i] != '\0' && args[i] != ' ' && i + 1 < sizeof(mode)) {
+        mode[i] = args[i];
+        i++;
+    }
+    mode[i] = '\0';
+
+    const char *rest = args + i;
+    while (*rest == ' ') rest++;
+
+    /* Strictly minimal caps: ONLY CAP_CONSOLE (optional 'grant-net' proves Ghost Mode still kills live beacons) */
+    uint64_t caps = CAP_CONSOLE;
+    if (str_eq(mode, "beacon") && str_eq(rest, "grant-net")) {
+        caps |= CAP_NET;
+    }
+
+    int pid = elf_load_and_spawn_args("/bin/mallory.elf", caps, mode);
+    if (pid < 0) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Failed to launch /bin/mallory.elf\n");
         return;
     }
     wait_for_pid(pid);
@@ -1551,6 +1585,10 @@ static void shell_exec_single(const char *line) {
         cmd_exec("");
     } else if (str_starts_with(line, "exec ")) {
         cmd_exec(line + 5);
+    } else if (str_eq(line, "mallory")) {
+        cmd_mallory("");
+    } else if (str_starts_with(line, "mallory ")) {
+        cmd_mallory(line + 8);
     } else if (str_eq(line, "run-user")) {
         cmd_run_user();
     } else if (str_eq(line, "test-privacy")) {

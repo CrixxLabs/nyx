@@ -12,5 +12,6 @@ void kfree(void *ptr);
 
 size_t heap_get_total_bytes(void);
 size_t heap_get_used_bytes(void);
+uint64_t heap_get_canary_errors(void);
 
 #endif /* NYX_HEAP_H */

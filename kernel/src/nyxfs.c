@@ -52,6 +52,8 @@ extern const uint8_t embedded_sysstat_elf_start[];
 extern const uint8_t embedded_sysstat_elf_end[];
 extern const uint8_t embedded_nyxcat_elf_start[];
 extern const uint8_t embedded_nyxcat_elf_end[];
+extern const uint8_t embedded_mallory_elf_start[];
+extern const uint8_t embedded_mallory_elf_end[];
 
 static nyxfs_node_t g_nodes[NYXFS_MAX_NODES];
 static int          g_loaded_from_disk = 0;
@@ -94,7 +96,8 @@ static void fs_copy_path(char *dst, const char *src) {
 static int is_seeded_bin_path(const char *path) {
     return (fs_streq(path, "/bin/hello.elf") ||
             fs_streq(path, "/bin/sysstat.elf") ||
-            fs_streq(path, "/bin/nyxcat.elf"));
+            fs_streq(path, "/bin/nyxcat.elf") ||
+            fs_streq(path, "/bin/mallory.elf"));
 }
 
 static void get_parent_path(const char *path, char out[NYXFS_MAX_PATH]) {
@@ -606,9 +609,11 @@ static void seed_embedded_elf(void) {
     size_t s1 = (size_t)(embedded_hello_elf_end - embedded_hello_elf_start);
     size_t s2 = (size_t)(embedded_sysstat_elf_end - embedded_sysstat_elf_start);
     size_t s3 = (size_t)(embedded_nyxcat_elf_end - embedded_nyxcat_elf_start);
+    size_t s4 = (size_t)(embedded_mallory_elf_end - embedded_mallory_elf_start);
     if (s1 > 0) (void)nyxfs_write("/bin/hello.elf",   (const char *)embedded_hello_elf_start,   s1);
     if (s2 > 0) (void)nyxfs_write("/bin/sysstat.elf", (const char *)embedded_sysstat_elf_start, s2);
     if (s3 > 0) (void)nyxfs_write("/bin/nyxcat.elf",  (const char *)embedded_nyxcat_elf_start,  s3);
+    if (s4 > 0) (void)nyxfs_write("/bin/mallory.elf", (const char *)embedded_mallory_elf_start, s4);
 }
 
 int nyxfs_init(void) {
@@ -625,7 +630,7 @@ int nyxfs_init(void) {
     }
 
     static const char nyx_conf[] =
-        "# Nyx OS v4.0 Privacy & Desktop Policy\n"
+        "# Nyx OS v4.1 Privacy & Desktop Policy\n"
         "telemetry=disabled\n"
         "ambient_authority=false\n"
         "privacy_profile=strict\n"
@@ -636,7 +641,7 @@ int nyxfs_init(void) {
         "net_gate=1\n";
 
     static const char motd[] =
-        "Welcome to Nyx OS v4.0 (CrixxLabs/nyx) - Liquid Glass & Interactive Privacy.\n";
+        "Welcome to Nyx OS v4.1 (CrixxLabs/nyx) - Hardening & Unspoofable Privacy.\n";
 
     static const char readme[] =
         "NyxFS v2 (NYXFS002) supports nested dirs! Try: pwd, cd, mkdir, tree, ls /etc | wc\n";

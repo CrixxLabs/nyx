@@ -100,10 +100,19 @@ const pci_device_t *pci_find_device(uint16_t vendor_id, uint16_t device_id) {
 }
 
 void pci_enable_bus_master(const pci_device_t *dev) {
+    pci_set_bus_master(dev, 1);
+}
+
+void pci_set_bus_master(const pci_device_t *dev, int enable) {
     if (!dev) {
         return;
     }
     uint32_t cmd = pci_read_config32(dev->bus, dev->slot, dev->func, 0x04);
-    cmd |= (1U << 0) | (1U << 1) | (1U << 2); /* I/O Space + Memory Space + Bus Master */
+    cmd |= (1U << 0) | (1U << 1); /* Keep I/O Space + Memory Space enabled for MMIO */
+    if (enable) {
+        cmd |= (1U << 2);         /* Bus Master ON */
+    } else {
+        cmd &= ~(1U << 2);        /* Bus Master OFF (DMA silenced) */
+    }
     pci_write_config32(dev->bus, dev->slot, dev->func, 0x04, cmd);
 }

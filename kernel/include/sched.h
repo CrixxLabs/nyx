@@ -48,6 +48,7 @@ typedef struct task {
     size_t             user_map_count;
     uint64_t           user_rip;
     uint64_t           user_rsp;
+    char               cmdline[32];
 
     void             (*entry)(void);
 } task_t;
@@ -58,13 +59,14 @@ int task_create(const char *name, void (*entry)(void));
 int task_create_user(const char *name, const void *code_blob, size_t code_size, uint64_t caps);
 int task_create_user_mapped(const char *name, uint64_t pml4_phys, uint64_t entry_rip,
                             const user_page_map_t *maps, size_t map_count,
-                            uint64_t caps);
+                            uint64_t caps, const char *cmdline);
 
 void task_sleep(uint64_t ticks);
 void task_yield(void);
 void task_exit(void);
 int  task_kill(int pid);
 void task_revoke_cap_all(uint64_t cap);
+int  task_revoke_cap(int pid, uint64_t cap);
 int  task_grant_cap(int pid, uint64_t cap);
 void sched_on_tick(uint64_t current_tick);
 

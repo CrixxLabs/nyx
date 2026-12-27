@@ -19,6 +19,8 @@ typedef struct net_stats {
 
 /* Initializes Intel E1000 (8086:100E) + Ethernet/ARP/IPv4/ICMP/UDP/DNS/TCP stack. */
 int net_init(void);
+void net_set_ghost_hw(int ghost_on);
+int net_is_ghost_hw_disabled(void);
 
 int net_is_up(void);
 void net_get_mac(uint8_t out[6]);
