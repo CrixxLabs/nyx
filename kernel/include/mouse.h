@@ -17,5 +17,6 @@ typedef struct mouse_state {
 void mouse_init(int32_t screen_w, int32_t screen_h);
 void mouse_set_bounds(int32_t screen_w, int32_t screen_h);
 void mouse_get_state(mouse_state_t *out);
+int  mouse_get_rate_hz(void);
 
 #endif /* NYX_MOUSE_H */

@@ -1,6 +1,7 @@
 #include "mouse.h"
 #include "idt.h"
 #include "io.h"
+#include "perf.h"
 
 #define PS2_DATA_PORT   0x60
 #define PS2_STATUS_PORT 0x64
@@ -18,6 +19,7 @@ static volatile int     g_left_pressed  = 0;
 static volatile int     g_left_released = 0;
 static volatile int     g_moved         = 0;
 
+static int     g_mouse_rate_hz = 100;
 static uint8_t g_cycle = 0;
 static uint8_t g_packet[3];
 
@@ -101,6 +103,7 @@ static void mouse_irq_handler(struct interrupt_frame *frame) {
         g_mouse_x = nx;
         g_mouse_y = ny;
         g_moved = 1;
+        perf_mark_input_irq();
     }
 
     int new_left   = (b0 & 0x01) ? 1 : 0;
@@ -186,13 +189,29 @@ void mouse_init(int32_t screen_w, int32_t screen_h) {
     ps2_wait_write();
     outb(PS2_DATA_PORT, cfg);
 
-    /* Set default parameters (0xF6) and enable packet streaming (0xF4) */
+    /* Set default parameters (0xF6) */
     mouse_write(0xF6);
     (void)mouse_read();
+
+    /* Request 200 Hz sample rate (fall back cleanly if unsupported) */
+    g_mouse_rate_hz = 100;
+    mouse_write(0xF3);
+    if (mouse_read() == 0xFA) {
+        mouse_write(200);
+        if (mouse_read() == 0xFA) {
+            g_mouse_rate_hz = 200;
+        }
+    }
+
+    /* Enable packet streaming (0xF4) */
     mouse_write(0xF4);
     (void)mouse_read();
 
     irq_register_handler(12, mouse_irq_handler);
     pic_unmask_irq(2);  /* Slave cascade line on master PIC */
     pic_unmask_irq(12); /* PS/2 mouse IRQ on slave PIC */
+}
+
+int mouse_get_rate_hz(void) {
+    return g_mouse_rate_hz;
 }

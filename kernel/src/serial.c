@@ -1,6 +1,13 @@
 #include "serial.h"
 #include "io.h"
 
+#define SERIAL_TX_RING_SIZE 1024U
+#define SERIAL_TX_RING_MASK (SERIAL_TX_RING_SIZE - 1U)
+
+static char              g_tx_ring[SERIAL_TX_RING_SIZE];
+static volatile uint32_t g_tx_head = 0;
+static volatile uint32_t g_tx_tail = 0;
+
 static int serial_is_transmit_empty(void) {
     return inb(COM1_PORT + 5) & 0x20;
 }
@@ -21,6 +28,9 @@ void serial_init(void) {
 
     /* Restore normal operation mode (OUT1, OUT2, RTS, DTR) */
     outb(COM1_PORT + 4, 0x0F);
+
+    g_tx_head = 0;
+    g_tx_tail = 0;
 }
 
 static void serial_write_raw(char c) {
@@ -43,6 +53,38 @@ void serial_print(const char *str) {
     }
     while (*str) {
         serial_write_char(*str++);
+    }
+}
+
+static void tx_ring_push(char c) {
+    uint32_t next = (g_tx_head + 1U) & SERIAL_TX_RING_MASK;
+    if (next == g_tx_tail) {
+        return; /* Drop oldest/excess non-blocking rather than stalling render loop */
+    }
+    g_tx_ring[g_tx_head] = c;
+    g_tx_head = next;
+}
+
+void serial_async_write(const char *str) {
+    if (!str) return;
+    while (*str) {
+        char c = *str++;
+        if (c == '\n') {
+            tx_ring_push('\r');
+        }
+        tx_ring_push(c);
+    }
+}
+
+void serial_tx_pump(uint32_t max_bytes) {
+    uint32_t sent = 0;
+    while (g_tx_tail != g_tx_head && sent < max_bytes) {
+        if (!serial_is_transmit_empty()) {
+            break;
+        }
+        outb(COM1_PORT, (uint8_t)g_tx_ring[g_tx_tail]);
+        g_tx_tail = (g_tx_tail + 1U) & SERIAL_TX_RING_MASK;
+        sent++;
     }
 }
 

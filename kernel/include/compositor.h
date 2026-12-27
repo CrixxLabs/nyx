@@ -38,6 +38,10 @@ typedef enum {
     WP_DEEP_CARBON     = 3
 } og_wallpaper_t;
 
+typedef struct gfx_rect_i {
+    int x, y, w, h;
+} gfx_rect_i_t;
+
 void gfx_set_theme(og_theme_t theme);
 og_theme_t gfx_get_theme(void);
 void gfx_set_wallpaper(og_wallpaper_t wp);
@@ -53,8 +57,22 @@ int gfx_init(struct limine_framebuffer *fb);
 int gfx_width(void);
 int gfx_height(void);
 
-/* Restores cached atmospheric wallpaper into backbuffer (fast 64-bit blit). */
+/* Restores cached atmospheric wallpaper into backbuffer (full or clipped rect). */
 void gfx_begin_frame(void);
+void gfx_begin_frame_rect(int x, int y, int w, int h);
+
+/* Damage-rectangle tracking + merging + rep movsb VRAM blit (zero VRAM reads). */
+void     gfx_damage_reset(void);
+void     gfx_damage_add(int x, int y, int w, int h);
+void     gfx_damage_merge(void);
+int      gfx_damage_count(void);
+int      gfx_damage_get(int idx, gfx_rect_i_t *out);
+uint64_t gfx_present_damage(void);
+
+/* Active clipping rect (accelerates partial dirty redraws). */
+void gfx_set_clip(int x, int y, int w, int h);
+void gfx_reset_clip(void);
+
 /* Copies full backbuffer to VRAM in a single tear-free pass. */
 void gfx_present(void);
 /* Copies only a dirty rectangle from backbuffer to VRAM (ultra-smooth updates). */

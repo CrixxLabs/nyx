@@ -12,4 +12,8 @@ void serial_print(const char *str);
 void serial_print_dec(uint64_t value);
 void serial_print_hex(uint64_t value);
 
+/* Non-blocking async COM1 TX ring buffer (safe inside render loop) */
+void serial_async_write(const char *str);
+void serial_tx_pump(uint32_t max_bytes);
+
 #endif /* NYX_SERIAL_H */

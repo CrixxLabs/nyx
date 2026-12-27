@@ -1,4 +1,4 @@
-# Nyx OS (CrixxLabs/nyx) - v4.1 Build System
+# Nyx OS (CrixxLabs/nyx) - v4.2 Build System
 
 BUILD_DIR    := build
 USER_OUT_DIR := $(BUILD_DIR)/user
@@ -58,7 +58,8 @@ CFLAGS       := -std=gnu11 -O2 -Wall -Wextra -Werror -pipe \
                 -mno-red-zone \
                 -mcmodel=kernel \
                 -Ikernel/include \
-                -Ikernel/arch/x86_64
+                -Ikernel/arch/x86_64 \
+                $(if $(filter 1,$(DEBUG_PERF)),-DNYX_DEBUG_PERF,)
 
 USER_CFLAGS  := -std=gnu11 -O2 -Wall -Wextra -Werror -pipe \
                 -ffreestanding \
@@ -177,7 +178,7 @@ run: iso
 
 release: clean iso
 	@echo ""
-	@echo "=== Nyx OS v4.1 Release Artifacts (CrixxLabs/nyx) ==="
+	@echo "=== Nyx OS v4.2 Release Artifacts (CrixxLabs/nyx) ==="
 	@ls -lh $(KERNEL_ELF) $(ISO_IMAGE) $(DISK_IMAGE) $(USER_ELFS)
 	@echo "====================================================="
 

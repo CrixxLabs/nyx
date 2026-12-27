@@ -13,6 +13,8 @@
 #include "caps.h"
 #include "sched.h"
 #include "privacy.h"
+#include "perf.h"
+#include "spring.h"
 #include "spotlight.h"
 #include "setup.h"
 #include "shell.h"
@@ -34,6 +36,21 @@ static char   g_lock_input[NYX_PIN_MAX];
 static int    g_lock_err                        = 0;
 static int    g_open_setup_on_run               = 0;
 static int    g_lock_on_run                     = 0;
+static int    g_perfdrag_on_run                 = 0;
+static int    g_full_damage                     = 1;
+static int    g_hovered_dock                    = -1;
+static spring_t g_dock_lift[8];
+static uint64_t g_next_sim_us                   = 0;
+static uint64_t g_next_present_us               = 0;
+static int    g_prev_win_x = 0, g_prev_win_y = 0, g_prev_win_w = 0, g_prev_win_h = 0;
+
+static inline void damage_win_padded(int x, int y, int w, int h) {
+    gfx_damage_add(x - 14, y - 14, w + 28, h + 32);
+}
+
+static inline int rect_intersects(int ax, int ay, int aw, int ah, const gfx_rect_i_t *b) {
+    return (ax < b->x + b->w && ax + aw > b->x && ay < b->y + b->h && ay + ah > b->y);
+}
 
 static int    g_drag_win_id                     = -1;
 static int    g_drag_off_x                      = 0;
@@ -130,10 +147,14 @@ void wm_open_setup(void) {
     g_open_setup_on_run = 1; setup_start(); g_dirty = 1;
 }
 
+void wm_start_perfdrag(void) {
+    g_perfdrag_on_run = 1;
+}
+
 static void set_focus(int win_id) {
     for (int i = 0; i < g_win_count; i++) g_windows[i].focused = (i == win_id) ? 1 : 0;
     if (win_id >= 0 && win_id < g_win_count) g_windows[win_id].z_order = ++g_top_z;
-    g_dirty = 1;
+    g_full_damage = 1; g_dirty = 1;
 }
 
 void wm_open_or_focus(int win_id) {
@@ -684,7 +705,9 @@ static void draw_dock(int mx, int my) {
     int base_x = ax + g_apps_btn_w + 8, tip_x = -1;
     const char *tip_str = 0;
     for (int i = 0; i < count; i++) {
-        int sx = base_x + i * slot_w, ix = sx + (slot_w - 36) / 2, iy = g_dock_y + 7;
+        int sx = base_x + i * slot_w, ix = sx + (slot_w - 36) / 2;
+        int lift = spring_to_int(&g_dock_lift[i]);
+        int iy = g_dock_y + 7 - lift;
         int hov = (mx >= sx && mx < sx + slot_w && my >= g_dock_y && my < g_dock_y + g_dock_h);
         if (hov) {
             gfx_rounded_rect(sx + 4, g_dock_y + 4, slot_w - 8, g_dock_h - 8, 11, og_accent_soft(), 160);
@@ -727,8 +750,10 @@ static void draw_window(win_t *w, int mx, int my) {
 
     gfx_shadow_rounded(w->x, w->y, w->w, w->h, 12, 10, w->focused ? 130 : 85);
     gfx_blur_rect(w->x, w->y, w->w, WM_TITLEBAR_H, 4);
-    gfx_rounded_rect(w->x, w->y, w->w, w->h, 12, OG_SURFACE_GLASS, 236);
-    gfx_rounded_rect(w->x, w->y, w->w, WM_TITLEBAR_H, 12, w->focused ? 0x191922 : 0x13131A, 238);
+    gfx_rounded_rect(w->x, w->y, w->w, WM_TITLEBAR_H + 10, 12, w->focused ? 0x191922 : 0x13131A, 238);
+    /* Solid high-contrast body keeps text razor-sharp and skips wasted interior alpha-blend */
+    gfx_rect(w->x, w->y + WM_TITLEBAR_H, w->w, w->h - WM_TITLEBAR_H - 12, OG_SURFACE_GLASS);
+    gfx_rounded_rect(w->x, w->y + w->h - 24, w->w, 24, 12, OG_SURFACE_GLASS, 255);
     gfx_rect_alpha(w->x + 1, w->y + WM_TITLEBAR_H - 1, w->w - 2, 1, OG_BORDER_SUBTLE, 200);
 
     /* Qubes-style color-coded Trust Dot + tiny subtle tag */
@@ -800,8 +825,18 @@ static void draw_lock_screen(int mx, int my) {
 }
 
 static void render_frame(int mx, int my) {
+    uint64_t t0 = perf_now_us();
     gfx_cursor_invalidate();
-    gfx_begin_frame();
+
+    int overlays = (g_launcher_open || g_menu_open || g_cc_open || g_pwr_open ||
+                    spotlight_is_open() || setup_is_active() || g_locked ||
+                    perm_peek() != 0 || g_snap_preview != 0);
+
+    if (g_full_damage || overlays || gfx_damage_count() == 0) {
+        gfx_damage_reset();
+        gfx_damage_add(0, 0, gfx_width(), gfx_height());
+    }
+    gfx_damage_merge();
 
     int order[WM_MAX_WINDOWS], n = 0;
     for (int i = 0; i < g_win_count; i++) if (g_windows[i].visible && !g_windows[i].minimized) order[n++] = i;
@@ -811,23 +846,57 @@ static void render_frame(int mx, int my) {
         }
     }
 
-    draw_snap_preview();
-    for (int i = 0; i < n; i++) draw_window(&g_windows[order[i]], mx, my);
+    int dcount = gfx_damage_count();
+    for (int di = 0; di < dcount; di++) {
+        gfx_rect_i_t dr;
+        if (!gfx_damage_get(di, &dr)) continue;
 
-    draw_topbar(mx, my);
-    draw_dock(mx, my);
-    draw_launcher(mx, my);
-    draw_menu_dropdown(mx, my);
-    draw_control_center(mx, my);
-    draw_power_menu(mx, my);
-    spotlight_draw(mx, my);
-    if (setup_is_active()) setup_draw(mx, my);
-    /* Unspoofable compositor-owned sheet above apps, menus, and Spotlight */
-    draw_perm_modal(mx, my);
-    if (g_locked)          draw_lock_screen(mx, my);
+        gfx_set_clip(dr.x, dr.y, dr.w, dr.h);
+        gfx_begin_frame_rect(dr.x, dr.y, dr.w, dr.h);
 
+        if (g_snap_preview != 0) draw_snap_preview();
+        for (int i = 0; i < n; i++) {
+            win_t *w = &g_windows[order[i]];
+            if (rect_intersects(w->x - 14, w->y - 14, w->w + 28, w->h + 32, &dr)) {
+                draw_window(w, mx, my);
+            }
+        }
+
+        if (rect_intersects(0, 0, gfx_width(), WM_TOPBAR_H + 2, &dr)) {
+            draw_topbar(mx, my);
+        }
+        if (rect_intersects(g_dock_x - 14, g_dock_y - 32, g_dock_w + 28, g_dock_h + 48, &dr)) {
+            draw_dock(mx, my);
+        }
+        if (g_launcher_open)      draw_launcher(mx, my);
+        if (g_menu_open)          draw_menu_dropdown(mx, my);
+        if (g_cc_open)            draw_control_center(mx, my);
+        if (g_pwr_open)           draw_power_menu(mx, my);
+        if (spotlight_is_open())  spotlight_draw(mx, my);
+        if (setup_is_active())    setup_draw(mx, my);
+        if (perm_peek() != 0)     draw_perm_modal(mx, my);
+        if (g_locked)             draw_lock_screen(mx, my);
+    }
+
+    gfx_reset_clip();
+    if (g_last_mx >= 0 && g_last_my >= 0) {
+        gfx_damage_add(g_last_mx, g_last_my, 12, 16);
+    }
     gfx_cursor_draw_cached(mx, my);
-    gfx_present();
+    gfx_damage_add(mx, my, 12, 16);
+    gfx_damage_merge();
+
+    uint64_t t1 = perf_now_us();
+    uint64_t dirty_px = gfx_present_damage();
+    uint64_t t2 = perf_now_us();
+
+    uint64_t comp_us = (t1 >= t0) ? (t1 - t0) : 0;
+    uint64_t pres_us = (t2 >= t1) ? (t2 - t1) : 0;
+    uint32_t missed = (comp_us + pres_us > 16667ULL) ? 1U : 0U;
+    perf_record_frame(comp_us, pres_us, dirty_px, missed);
+
+    gfx_damage_reset();
+    g_full_damage = 0;
     g_last_mx = mx; g_last_my = my; g_dirty = 0;
 }
 
@@ -1019,25 +1088,38 @@ void wm_run(void) {
     if (!g_apps_created) { apps_create_all(); g_apps_created = 1; }
     if (!config_is_setup_done() || g_open_setup_on_run) { g_open_setup_on_run = 0; setup_start(); }
     if (g_lock_on_run) { g_lock_on_run = 0; g_locked = config_has_pin() ? 1 : 0; }
+    if (g_perfdrag_on_run) {
+        g_perfdrag_on_run = 0;
+        win_t *fw = get_focused_window();
+        perf_drag_start(fw ? fw->x : 260, fw ? fw->y : 140);
+    }
 
     privacy_set_desktop_mode(1);
     keyboard_set_gui_mode(1);
+    for (int i = 0; i < 8; i++) spring_init(&g_dock_lift[i], 0);
     g_drag_win_id = -1; g_resize_win_id = -1; g_content_drag_id = -1; g_snap_preview = 0;
     g_pwr_open = 0; g_cc_open = 0; g_launcher_open = 0; g_menu_open = 0;
-    g_running = 1; g_dirty = 1; g_last_mx = -1; g_last_my = -1;
+    g_running = 1; g_dirty = 1; g_full_damage = 1; g_last_mx = -1; g_last_my = -1;
+    g_next_sim_us = perf_now_us();
+    g_next_present_us = g_next_sim_us;
+    gfx_damage_reset();
 
     uint64_t last_refresh_tick = pit_get_ticks();
     mouse_state_t ms;
 
     while (g_running) {
         mouse_get_state(&ms);
-        if (ms.left_pressed) { handle_mouse_press(ms.x, ms.y); g_dirty = 1; }
+        if (ms.left_pressed) { handle_mouse_press(ms.x, ms.y); g_full_damage = 1; g_dirty = 1; }
         if (ms.left_released) {
-            if (g_drag_win_id >= 0 && g_snap_preview != 0) snap_window(&g_windows[g_drag_win_id], g_snap_preview);
+            if (g_drag_win_id >= 0 && g_snap_preview != 0) {
+                snap_window(&g_windows[g_drag_win_id], g_snap_preview);
+                g_full_damage = 1;
+            }
             g_drag_win_id = -1; g_resize_win_id = -1; g_content_drag_id = -1; g_snap_preview = 0;
         }
         if (g_resize_win_id >= 0 && ms.left && ms.moved) {
             win_t *rw = &g_windows[g_resize_win_id];
+            damage_win_padded(rw->x, rw->y, rw->w, rw->h);
             int nw = g_resize_start_w + (ms.x - g_resize_start_mx);
             int nh = g_resize_start_h + (ms.y - g_resize_start_my);
             int max_w = gfx_width() - rw->x - 4, max_h = gfx_height() - rw->y - WM_DOCK_H - WM_DOCK_MARGIN - 4;
@@ -1045,15 +1127,19 @@ void wm_run(void) {
             if (nh < rw->min_h) nh = rw->min_h;
             if (nw > max_w) nw = max_w;
             if (nh > max_h) nh = max_h;
-            rw->w = nw; rw->h = nh; g_dirty = 1;
+            rw->w = nw; rw->h = nh;
+            damage_win_padded(rw->x, rw->y, rw->w, rw->h);
+            g_dirty = 1;
         } else if (g_drag_win_id >= 0 && ms.left && ms.moved) {
             win_t *dw = &g_windows[g_drag_win_id];
+            damage_win_padded(dw->x, dw->y, dw->w, dw->h);
             int nx = ms.x - g_drag_off_x, ny = ms.y - g_drag_off_y;
             if (nx < 0) nx = 0;
             if (ny < WM_TOPBAR_H) ny = WM_TOPBAR_H;
             if (nx > gfx_width() - 80) nx = gfx_width() - 80;
             if (ny > gfx_height() - WM_DOCK_H - 42) ny = gfx_height() - WM_DOCK_H - 42;
             dw->x = nx; dw->y = ny;
+            damage_win_padded(dw->x, dw->y, dw->w, dw->h);
             if (ms.x <= 8) g_snap_preview = 1;
             else if (ms.x >= gfx_width() - 9) g_snap_preview = 2;
             else if (ms.y <= WM_TOPBAR_H + 4) g_snap_preview = 3;
@@ -1061,9 +1147,24 @@ void wm_run(void) {
             g_dirty = 1;
         } else if (g_content_drag_id >= 0 && ms.left && ms.moved) {
             win_t *cw = &g_windows[g_content_drag_id];
-            if (cw->drag_fn) { cw->drag_fn(cw, ms.x - (cw->x + 1), ms.y - (cw->y + WM_TITLEBAR_H)); g_dirty = 1; }
-        } else if (ms.moved && ms.y >= g_dock_y && ms.y < g_dock_y + g_dock_h) {
-            g_dirty = 1;
+            if (cw->drag_fn) {
+                cw->drag_fn(cw, ms.x - (cw->x + 1), ms.y - (cw->y + WM_TITLEBAR_H));
+                damage_win_padded(cw->x, cw->y, cw->w, cw->h);
+                g_dirty = 1;
+            }
+        } else if (ms.moved) {
+            int new_hov = -1;
+            if (ms.y >= g_dock_y && ms.y < g_dock_y + g_dock_h &&
+                ms.x >= g_dock_x + 12 + g_apps_btn_w + 8 && ms.x < g_dock_x + g_dock_w) {
+                int idx = (ms.x - (g_dock_x + 12 + g_apps_btn_w + 8)) / 62;
+                int count = (g_win_count < 8) ? g_win_count : 8;
+                if (idx >= 0 && idx < count) new_hov = idx;
+            }
+            if (new_hov != g_hovered_dock) {
+                g_hovered_dock = new_hov;
+                gfx_damage_add(g_dock_x - 14, g_dock_y - 32, g_dock_w + 28, g_dock_h + 48);
+                g_dirty = 1;
+            }
         }
 
         char key;
@@ -1075,30 +1176,34 @@ void wm_run(void) {
                 else if (key >= 0x20 && key <= 0x7E && len + 1 < NYX_PIN_MAX) {
                     g_lock_input[len] = key; g_lock_input[len + 1] = '\0'; g_lock_err = 0; g_dirty = 1;
                 }
+                g_full_damage = 1;
                 continue;
             }
             if (setup_is_active()) {
                 if (key == KEY_ESC) setup_handle_key('\n');
                 else setup_handle_key(key);
+                g_full_damage = 1; g_dirty = 1;
                 continue;
             }
             if (key == KEY_CTRL_SPACE) {
                 spotlight_toggle();
+                g_full_damage = 1; g_dirty = 1;
                 continue;
             }
             if (spotlight_is_open()) {
                 spotlight_handle_key(key);
+                g_full_damage = 1; g_dirty = 1;
                 continue;
             }
             if (key == KEY_ESC) {
-                if (g_menu_open) { g_menu_open = 0; g_dirty = 1; }
-                else if (g_cc_open) { g_cc_open = 0; g_dirty = 1; }
-                else if (g_pwr_open) { g_pwr_open = 0; g_dirty = 1; }
-                else if (g_launcher_open) { g_launcher_open = 0; g_dirty = 1; }
+                if (g_menu_open) { g_menu_open = 0; g_full_damage = 1; g_dirty = 1; }
+                else if (g_cc_open) { g_cc_open = 0; g_full_damage = 1; g_dirty = 1; }
+                else if (g_pwr_open) { g_pwr_open = 0; g_full_damage = 1; g_dirty = 1; }
+                else if (g_launcher_open) { g_launcher_open = 0; g_full_damage = 1; g_dirty = 1; }
                 else { g_running = 0; break; }
             } else if (key == KEY_ALT_TAB) cycle_focus_alt_tab();
-            else if (key == KEY_ALT_LEFT)  snap_window(get_focused_window(), 1);
-            else if (key == KEY_ALT_RIGHT) snap_window(get_focused_window(), 2);
+            else if (key == KEY_ALT_LEFT)  { snap_window(get_focused_window(), 1); g_full_damage = 1; }
+            else if (key == KEY_ALT_RIGHT) { snap_window(get_focused_window(), 2); g_full_damage = 1; }
             else if (key == KEY_CTRL_T)    wm_open_or_focus(0);
             else if (key == KEY_CTRL_F)    wm_open_or_focus(1);
             else if (key == KEY_CTRL_W)    wm_open_or_focus(3);
@@ -1106,23 +1211,92 @@ void wm_run(void) {
             else if (key == KEY_CTRL_Q)    close_focused_window();
             else {
                 win_t *fw = get_focused_window();
-                if (fw && fw->key_fn) { fw->key_fn(fw, key); g_dirty = 1; }
+                if (fw && fw->key_fn) {
+                    fw->key_fn(fw, key);
+                    damage_win_padded(fw->x, fw->y, fw->w, fw->h);
+                    g_dirty = 1;
+                }
             }
         }
 
-        uint64_t now = pit_get_ticks();
-        if (now - last_refresh_tick >= 20) { last_refresh_tick = now; g_dirty = 1; }
+        uint64_t now_tick = pit_get_ticks();
+        if (now_tick - last_refresh_tick >= 100) {
+            last_refresh_tick = now_tick;
+            /* Refresh only topbar (1 Hz clock/RAM/privacy pill) when idle */
+            gfx_damage_add(0, 0, gfx_width(), WM_TOPBAR_H + 2);
+            g_dirty = 1;
+        }
+        if (perm_is_guard_active(0)) {
+            g_full_damage = 1;
+            g_dirty = 1;
+        }
 
-        if (g_dirty && g_running) {
-            render_frame(ms.x, ms.y);
+        uint64_t now_us = perf_now_us();
+
+        /* 120 Hz fixed-timestep spring simulation (max 4 catch-up steps) */
+        int anim_active = 0;
+        int steps = 0;
+        while (now_us >= g_next_sim_us && steps < 4) {
+            g_next_sim_us += 8333ULL;
+            for (int i = 0; i < 8; i++) {
+                int32_t target = spring_from_int((i == g_hovered_dock) ? 4 : 0);
+                spring_step(&g_dock_lift[i], target);
+                if (spring_is_active(&g_dock_lift[i], target)) {
+                    anim_active = 1;
+                }
+            }
+            steps++;
+        }
+        if (now_us >= g_next_sim_us) {
+            g_next_sim_us = now_us + 8333ULL;
+        }
+        if (anim_active) {
+            gfx_damage_add(g_dock_x - 14, g_dock_y - 32, g_dock_w + 28, g_dock_h + 48);
+            g_dirty = 1;
+        }
+
+        int px = ms.x, py = ms.y;
+        if (perf_drag_active()) {
+            int dx = 0, dy = 0;
+            if (perf_drag_step(&dx, &dy)) {
+                win_t *fw = get_focused_window();
+                if (fw && !fw->maximized) {
+                    if (g_prev_win_w > 0) {
+                        damage_win_padded(g_prev_win_x, g_prev_win_y, g_prev_win_w, g_prev_win_h);
+                    } else {
+                        damage_win_padded(fw->x, fw->y, fw->w, fw->h);
+                    }
+                    fw->x = dx;
+                    fw->y = (dy < WM_TOPBAR_H) ? WM_TOPBAR_H : dy;
+                    g_prev_win_x = fw->x; g_prev_win_y = fw->y;
+                    g_prev_win_w = fw->w; g_prev_win_h = fw->h;
+                    damage_win_padded(fw->x, fw->y, fw->w, fw->h);
+                    px = dx + 120; py = fw->y + 16;
+                }
+                g_dirty = 1;
+            } else {
+                g_prev_win_w = 0;
+                g_full_damage = 1;
+                g_dirty = 1;
+            }
+        }
+
+        /* 60 Hz frame pacing: present only when dirty and frame slot is ready */
+        if (g_dirty && g_running && now_us >= g_next_present_us) {
+            g_next_present_us = now_us + 16667ULL;
+            render_frame(px, py);
         } else if (g_running && ms.moved && (ms.x != g_last_mx || ms.y != g_last_my)) {
             gfx_cursor_restore_cached(1);
             gfx_cursor_draw_cached(ms.x, ms.y);
             gfx_present_rect(ms.x, ms.y, 12, 16);
             g_last_mx = ms.x; g_last_my = ms.y;
         } else if (g_running) {
+            uint64_t id0 = perf_now_us();
             __asm__ volatile ("hlt");
+            uint64_t id1 = perf_now_us();
+            if (id1 > id0) perf_add_idle_us(id1 - id0);
         }
+        perf_tick();
     }
 
     privacy_set_desktop_mode(0);

@@ -1,5 +1,8 @@
 #include "compositor.h"
 #include "pmm.h"
+#include "hardening.h"
+
+#define MAX_DAMAGE 16
 
 static struct limine_framebuffer *g_fb            = NULL;
 static uint32_t                  *g_backbuf       = NULL;
@@ -25,6 +28,14 @@ static int      g_cur_saved = 0;
 static int      g_cur_x     = 0;
 static int      g_cur_y     = 0;
 static uint32_t g_cur_bg[12 * 16];
+
+/* Active clip rect (speeds up partial dirty-rect redraws dramatically) */
+static int g_clip_on = 0;
+static int g_clip_x0 = 0, g_clip_y0 = 0, g_clip_x1 = 0, g_clip_y1 = 0;
+
+/* Coalescing damage rectangle list */
+static gfx_rect_i_t g_damage[MAX_DAMAGE];
+static int          g_damage_count = 0;
 
 uint32_t og_accent(void)          { return g_accent; }
 uint32_t og_accent_glow(void)     { return g_accent_glow; }
@@ -82,24 +93,61 @@ static inline uint32_t blend_native(uint32_t dst_native, uint32_t src_rgb, uint8
     uint32_t sb = src_rgb & 0xFF;
 
     uint32_t inv = 255u - alpha;
-    uint32_t rr  = (sr * alpha + dr * inv) / 255u;
-    uint32_t rg  = (sg * alpha + dg * inv) / 255u;
-    uint32_t rb  = (sb * alpha + db * inv) / 255u;
+    /* Fast shift-based blend (zero hardware division per pixel!) */
+    uint32_t rr  = (sr * alpha + dr * inv + 128u) >> 8;
+    uint32_t rg  = (sg * alpha + dg * inv + 128u) >> 8;
+    uint32_t rb  = (sb * alpha + db * inv + 128u) >> 8;
+    if (rr > 255u) rr = 255u;
+    if (rg > 255u) rg = 255u;
+    if (rb > 255u) rb = 255u;
 
     return (rr << g_r_shift) | (rg << g_g_shift) | (rb << g_b_shift);
 }
 
-static void fast_copy_u32(uint32_t *dst, const uint32_t *src, uint64_t count) {
-    uint64_t qwords = count / 2;
-    uint64_t *d64 = (uint64_t *)dst;
-    const uint64_t *s64 = (const uint64_t *)src;
-    for (uint64_t i = 0; i < qwords; i++) {
-        d64[i] = s64[i];
-    }
-    if (count & 1) {
-        dst[count - 1] = src[count - 1];
+static inline void fast_memcpy_bytes(void *dst, const void *src, uint64_t bytes) {
+    uint64_t qwords = bytes >> 3;
+    uint64_t tail   = bytes & 7ULL;
+    __asm__ volatile (
+        "rep movsq\n\t"
+        "movq %3, %%rcx\n\t"
+        "rep movsb"
+        : "+D"(dst), "+S"(src), "+c"(qwords)
+        : "r"(tail)
+        : "memory"
+    );
+}
+
+static inline void fast_copy_u32(uint32_t *dst, const uint32_t *src, uint64_t count) {
+    uint64_t qwords = count >> 1;
+    __asm__ volatile (
+        "rep movsq"
+        : "+D"(dst), "+S"(src), "+c"(qwords)
+        :
+        : "memory"
+    );
+    if (count & 1ULL) {
+        *dst = *src;
     }
 }
+
+void gfx_set_clip(int x, int y, int w, int h) {
+    g_clip_x0 = (x < 0) ? 0 : x;
+    g_clip_y0 = (y < 0) ? 0 : y;
+    g_clip_x1 = (x + w > g_width) ? g_width : (x + w);
+    g_clip_y1 = (y + h > g_height) ? g_height : (y + h);
+    g_clip_on = 1;
+}
+
+void gfx_reset_clip(void) {
+    g_clip_on = 0;
+    g_clip_x0 = 0; g_clip_y0 = 0;
+    g_clip_x1 = g_width; g_clip_y1 = g_height;
+}
+
+static inline int clip_x0(void) { return g_clip_on ? g_clip_x0 : 0; }
+static inline int clip_y0(void) { return g_clip_on ? g_clip_y0 : 0; }
+static inline int clip_x1(void) { return g_clip_on ? g_clip_x1 : g_width; }
+static inline int clip_y1(void) { return g_clip_on ? g_clip_y1 : g_height; }
 
 /* Smooth quadratic falloff helper (0..1024) using pure integer math */
 static uint32_t glow_weight(int64_t dist2, int64_t radius2) {
@@ -378,6 +426,9 @@ int gfx_init(struct limine_framebuffer *fb) {
     g_wallpaper_buf = (uint32_t *)((uint64_t)wp_phys + hhdm);
 
     build_wallpaper();
+    hardening_fb_wc_audit((uint64_t)fb->address, (uint64_t)fb->pitch * (uint64_t)fb->height);
+    gfx_reset_clip();
+    gfx_damage_reset();
     return 0;
 }
 
@@ -391,6 +442,95 @@ void gfx_begin_frame(void) {
     fast_copy_u32(g_backbuf, g_wallpaper_buf, g_pixel_count);
 }
 
+void gfx_begin_frame_rect(int x, int y, int w, int h) {
+    if (!g_backbuf || !g_wallpaper_buf || w <= 0 || h <= 0) return;
+    int x0 = (x < 0) ? 0 : x;
+    int y0 = (y < 0) ? 0 : y;
+    int x1 = (x + w > g_width) ? g_width : (x + w);
+    int y1 = (y + h > g_height) ? g_height : (y + h);
+    int rw = x1 - x0;
+    if (rw <= 0 || y1 <= y0) return;
+    for (int py = y0; py < y1; py++) {
+        uint64_t off = (uint64_t)py * (uint64_t)g_width + (uint64_t)x0;
+        fast_copy_u32(g_backbuf + off, g_wallpaper_buf + off, (uint64_t)rw);
+    }
+}
+
+void gfx_damage_reset(void) {
+    g_damage_count = 0;
+}
+
+void gfx_damage_add(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    int x0 = (x < 0) ? 0 : x;
+    int y0 = (y < 0) ? 0 : y;
+    int x1 = (x + w > g_width) ? g_width : (x + w);
+    int y1 = (y + h > g_height) ? g_height : (y + h);
+    if (x1 <= x0 || y1 <= y0) return;
+
+    if (g_damage_count >= MAX_DAMAGE) {
+        /* Collapse to full screen if damage list overflows */
+        g_damage[0].x = 0; g_damage[0].y = 0;
+        g_damage[0].w = g_width; g_damage[0].h = g_height;
+        g_damage_count = 1;
+        return;
+    }
+
+    g_damage[g_damage_count].x = x0;
+    g_damage[g_damage_count].y = y0;
+    g_damage[g_damage_count].w = x1 - x0;
+    g_damage[g_damage_count].h = y1 - y0;
+    g_damage_count++;
+}
+
+void gfx_damage_merge(void) {
+    /* Coalesce overlapping or near-adjacent rects (within 8 px gap) */
+    int changed = 1;
+    while (changed) {
+        changed = 0;
+        for (int i = 0; i < g_damage_count; i++) {
+            for (int j = i + 1; j < g_damage_count; j++) {
+                int ax0 = g_damage[i].x, ay0 = g_damage[i].y;
+                int ax1 = ax0 + g_damage[i].w, ay1 = ay0 + g_damage[i].h;
+                int bx0 = g_damage[j].x, by0 = g_damage[j].y;
+                int bx1 = bx0 + g_damage[j].w, by1 = by0 + g_damage[j].h;
+
+                if (ax0 <= bx1 + 8 && bx0 <= ax1 + 8 &&
+                    ay0 <= by1 + 8 && by0 <= ay1 + 8) {
+                    int ux0 = (ax0 < bx0) ? ax0 : bx0;
+                    int uy0 = (ay0 < by0) ? ay0 : by0;
+                    int ux1 = (ax1 > bx1) ? ax1 : bx1;
+                    int uy1 = (ay1 > by1) ? ay1 : by1;
+                    g_damage[i].x = ux0; g_damage[i].y = uy0;
+                    g_damage[i].w = ux1 - ux0; g_damage[i].h = uy1 - uy0;
+                    g_damage[j] = g_damage[g_damage_count - 1];
+                    g_damage_count--;
+                    changed = 1;
+                    break;
+                }
+            }
+            if (changed) break;
+        }
+    }
+}
+
+int gfx_damage_count(void) { return g_damage_count; }
+
+int gfx_damage_get(int idx, gfx_rect_i_t *out) {
+    if (idx < 0 || idx >= g_damage_count || !out) return 0;
+    *out = g_damage[idx];
+    return 1;
+}
+
+uint64_t gfx_present_damage(void) {
+    uint64_t total_px = 0;
+    for (int i = 0; i < g_damage_count; i++) {
+        gfx_present_rect(g_damage[i].x, g_damage[i].y, g_damage[i].w, g_damage[i].h);
+        total_px += (uint64_t)g_damage[i].w * (uint64_t)g_damage[i].h;
+    }
+    return total_px;
+}
+
 void gfx_present(void) {
     if (!g_fb || !g_backbuf) {
         return;
@@ -400,12 +540,13 @@ void gfx_present(void) {
     uint32_t *vram = (uint32_t *)g_fb->address;
 
     if (vram_stride == (uint64_t)g_width) {
-        fast_copy_u32(vram, g_backbuf, g_pixel_count);
+        fast_memcpy_bytes(vram, g_backbuf, g_pixel_count * 4ULL);
     } else {
+        uint64_t row_bytes = (uint64_t)g_width * 4ULL;
         for (int y = 0; y < g_height; y++) {
-            fast_copy_u32(vram + (uint64_t)y * vram_stride,
-                          g_backbuf + (uint64_t)y * (uint64_t)g_width,
-                          (uint64_t)g_width);
+            fast_memcpy_bytes(vram + (uint64_t)y * vram_stride,
+                              g_backbuf + (uint64_t)y * (uint64_t)g_width,
+                              row_bytes);
         }
     }
 }
@@ -423,12 +564,11 @@ void gfx_present_rect(int x, int y, int w, int h) {
 
     uint64_t vram_stride = g_fb->pitch / 4;
     uint32_t *vram = (uint32_t *)g_fb->address;
+    uint64_t span_bytes = (uint64_t)rw * 4ULL;
     for (int py = y0; py < y1; py++) {
         uint32_t *src = g_backbuf + (uint64_t)py * (uint64_t)g_width + (uint64_t)x0;
         uint32_t *dst = vram + (uint64_t)py * vram_stride + (uint64_t)x0;
-        for (int px = 0; px < rw; px++) {
-            dst[px] = src[px];
-        }
+        fast_memcpy_bytes(dst, src, span_bytes);
     }
 }
 
@@ -474,14 +614,14 @@ void gfx_cursor_draw_cached(int x, int y) {
 }
 
 void gfx_pixel(int x, int y, uint32_t rgb) {
-    if (!g_backbuf || x < 0 || y < 0 || x >= g_width || y >= g_height) {
+    if (!g_backbuf || x < clip_x0() || y < clip_y0() || x >= clip_x1() || y >= clip_y1()) {
         return;
     }
     g_backbuf[(uint64_t)y * (uint64_t)g_width + (uint64_t)x] = pack_rgb(rgb);
 }
 
 void gfx_alpha_blend(int x, int y, uint32_t rgb, uint8_t alpha) {
-    if (!g_backbuf || x < 0 || y < 0 || x >= g_width || y >= g_height) {
+    if (!g_backbuf || x < clip_x0() || y < clip_y0() || x >= clip_x1() || y >= clip_y1()) {
         return;
     }
     uint64_t idx = (uint64_t)y * (uint64_t)g_width + (uint64_t)x;
@@ -492,10 +632,11 @@ void gfx_rect(int x, int y, int w, int h, uint32_t rgb) {
     if (!g_backbuf || w <= 0 || h <= 0) {
         return;
     }
-    int x0 = (x < 0) ? 0 : x;
-    int y0 = (y < 0) ? 0 : y;
-    int x1 = (x + w > g_width) ? g_width : (x + w);
-    int y1 = (y + h > g_height) ? g_height : (y + h);
+    int cx0 = clip_x0(), cy0 = clip_y0(), cx1 = clip_x1(), cy1 = clip_y1();
+    int x0 = (x < cx0) ? cx0 : x;
+    int y0 = (y < cy0) ? cy0 : y;
+    int x1 = (x + w > cx1) ? cx1 : (x + w);
+    int y1 = (y + h > cy1) ? cy1 : (y + h);
     uint32_t native = pack_rgb(rgb);
 
     for (int py = y0; py < y1; py++) {
@@ -515,10 +656,11 @@ void gfx_rect_alpha(int x, int y, int w, int h, uint32_t rgb, uint8_t alpha) {
         return;
     }
 
-    int x0 = (x < 0) ? 0 : x;
-    int y0 = (y < 0) ? 0 : y;
-    int x1 = (x + w > g_width) ? g_width : (x + w);
-    int y1 = (y + h > g_height) ? g_height : (y + h);
+    int cx0 = clip_x0(), cy0 = clip_y0(), cx1 = clip_x1(), cy1 = clip_y1();
+    int x0 = (x < cx0) ? cx0 : x;
+    int y0 = (y < cy0) ? cy0 : y;
+    int x1 = (x + w > cx1) ? cx1 : (x + w);
+    int y1 = (y + h > cy1) ? cy1 : (y + h);
 
     for (int py = y0; py < y1; py++) {
         uint32_t *row = g_backbuf + (uint64_t)py * (uint64_t)g_width;
@@ -547,10 +689,11 @@ void gfx_blur_rect(int x, int y, int w, int h, int radius) {
         radius = 8;
     }
 
-    int x0 = (x < 0) ? 0 : x;
-    int y0 = (y < 0) ? 0 : y;
-    int x1 = (x + w > g_width) ? g_width : (x + w);
-    int y1 = (y + h > g_height) ? g_height : (y + h);
+    int cx0 = clip_x0(), cy0 = clip_y0(), cx1 = clip_x1(), cy1 = clip_y1();
+    int x0 = (x < cx0) ? cx0 : x;
+    int y0 = (y < cy0) ? cy0 : y;
+    int x1 = (x + w > cx1) ? cx1 : (x + w);
+    int y1 = (y + h > cy1) ? cy1 : (y + h);
     int bw = x1 - x0;
     int bh = y1 - y0;
     if (bw <= 0 || bh <= 0 || bw > 1600 || bh > 1600) {
@@ -558,6 +701,7 @@ void gfx_blur_rect(int x, int y, int w, int h, int radius) {
     }
 
     uint32_t win = (uint32_t)(radius * 2 + 1);
+    uint32_t recip = (65536u + (win >> 1)) / win; /* Zero-division inner loop! */
 
     /* Horizontal pass (sliding window running sum = O(1) per pixel!) */
     for (int py = y0; py < y1; py++) {
@@ -573,9 +717,9 @@ void gfx_blur_rect(int x, int y, int w, int h, int radius) {
         }
 
         for (int px = 0; px < bw; px++) {
-            g_blur_line[px] = ((sr / win) << g_r_shift) |
-                              ((sg / win) << g_g_shift) |
-                              ((sb / win) << g_b_shift);
+            g_blur_line[px] = (((sr * recip) >> 16) << g_r_shift) |
+                              (((sg * recip) >> 16) << g_g_shift) |
+                              (((sb * recip) >> 16) << g_b_shift);
 
             int rem = px - radius;
             int add = px + radius + 1;
@@ -588,9 +732,7 @@ void gfx_blur_rect(int x, int y, int w, int h, int radius) {
             sb += ((pa >> g_b_shift) & 0xFF) - ((pr >> g_b_shift) & 0xFF);
         }
 
-        for (int px = 0; px < bw; px++) {
-            row[px] = g_blur_line[px];
-        }
+        fast_copy_u32(row, g_blur_line, (uint64_t)bw);
     }
 
     /* Vertical pass */
@@ -606,9 +748,9 @@ void gfx_blur_rect(int x, int y, int w, int h, int radius) {
         }
 
         for (int py = 0; py < bh; py++) {
-            g_blur_line[py] = ((sr / win) << g_r_shift) |
-                              ((sg / win) << g_g_shift) |
-                              ((sb / win) << g_b_shift);
+            g_blur_line[py] = (((sr * recip) >> 16) << g_r_shift) |
+                              (((sg * recip) >> 16) << g_g_shift) |
+                              (((sb * recip) >> 16) << g_b_shift);
 
             int rem = py - radius;
             int add = py + radius + 1;
@@ -663,15 +805,23 @@ static uint8_t rounded_corner_alpha(int px, int py, int x, int y, int w, int h, 
 }
 
 void gfx_shadow_rounded(int x, int y, int w, int h, int radius, int spread, uint8_t max_alpha) {
+    (void)radius;
     if (spread <= 0 || max_alpha == 0) {
         return;
     }
-    /* Multi-pass soft concentric rounded shadow */
-    for (int s = spread; s >= 1; s -= 2) {
-        uint8_t a = (uint8_t)(((spread - s + 1) * max_alpha) / (spread * 3 + 1));
-        if (a > 0) {
-            gfx_rounded_rect(x - s, y - s + 3, w + s * 2, h + s * 2, radius + s, 0x020204, a);
-        }
+    /* Fast outer-band soft drop shadow (NEVER wastes cycles blending behind opaque window interior!) */
+    int sy = y + 4;
+    for (int s = 1; s <= spread; s++) {
+        uint8_t a = (uint8_t)(((spread - s + 1) * max_alpha) / (spread * 2 + 2));
+        if (a == 0) continue;
+        /* Bottom strip */
+        gfx_rect_alpha(x - s + 3, sy + h + s - 4, w + s * 2 - 6, 1, 0x020204, a);
+        /* Top strip */
+        gfx_rect_alpha(x - s + 3, y - s, w + s * 2 - 6, 1, 0x020204, (uint8_t)(a >> 1));
+        /* Left strip */
+        gfx_rect_alpha(x - s, y + 2, 1, h + s, 0x020204, a);
+        /* Right strip */
+        gfx_rect_alpha(x + w + s - 1, y + 2, 1, h + s, 0x020204, a);
     }
 }
 
@@ -682,10 +832,11 @@ void gfx_rounded_rect(int x, int y, int w, int h, int radius, uint32_t rgb, uint
     if (radius > w / 2) radius = w / 2;
     if (radius > h / 2) radius = h / 2;
 
-    int x0 = (x < 0) ? 0 : x;
-    int y0 = (y < 0) ? 0 : y;
-    int x1 = (x + w > g_width) ? g_width : (x + w);
-    int y1 = (y + h > g_height) ? g_height : (y + h);
+    int cx0 = clip_x0(), cy0 = clip_y0(), cx1 = clip_x1(), cy1 = clip_y1();
+    int x0 = (x < cx0) ? cx0 : x;
+    int y0 = (y < cy0) ? cy0 : y;
+    int x1 = (x + w > cx1) ? cx1 : (x + w);
+    int y1 = (y + h > cy1) ? cy1 : (y + h);
 
     for (int py = y0; py < y1; py++) {
         int in_mid_y = (py >= y + radius && py < y + h - radius);
@@ -837,9 +988,10 @@ static void draw_aa_glyph(int x, int y, char c, uint32_t rgb, const aa_font_t *f
     int gx = x + g->x_off;
     int gy = y + g->y_off;
 
+    int cx0 = clip_x0(), cy0 = clip_y0(), cx1 = clip_x1(), cy1 = clip_y1();
     for (int row = 0; row < g->height; row++) {
         int py = gy + row;
-        if (py < 0 || py >= g_height) {
+        if (py < cy0 || py >= cy1) {
             continue;
         }
         uint32_t *dst_row = g_backbuf + (uint64_t)py * (uint64_t)g_width;
@@ -851,7 +1003,7 @@ static void draw_aa_glyph(int x, int y, char c, uint32_t rgb, const aa_font_t *f
                 continue;
             }
             int px = gx + col;
-            if (px < 0 || px >= g_width) {
+            if (px < cx0 || px >= cx1) {
                 continue;
             }
             dst_row[px] = blend_native(dst_row[px], rgb, a);

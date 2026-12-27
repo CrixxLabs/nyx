@@ -271,7 +271,7 @@ static void cmd_clear(void) {
     fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
     fb_print("NYX");
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("  |  CrixxLabs/nyx  |  v4.1: Hardening + Privacy\n");
+    fb_print("  |  CrixxLabs/nyx  |  v4.2: 60Hz Frame Pacer + Glass\n");
 
     fb_set_cursor(0, 5);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
@@ -284,7 +284,7 @@ static void cmd_sysinfo(void) {
 
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx System Information:\n");
     out_str("    OS          : Nyx OS (CrixxLabs/nyx)\n");
-    out_str("    Version     : v4.1 (Ring Hardening + Ghost HW + Mallory Proof)\n");
+    out_str("    Version     : v4.2 (Frame Pacer + Dirty Rects + 200Hz Mouse)\n");
     out_str("    Arch        : x86_64 (SYSCALL/SYSRET + TSS + 4-level paging)\n");
     out_str("    Storage     : ");
     if (ata_is_present()) {
@@ -1467,6 +1467,11 @@ static void shell_exec_single(const char *line) {
         cmd_help();
     } else if (str_eq(line, "gui")) {
         wm_run();
+#ifdef NYX_DEBUG_PERF
+    } else if (str_eq(line, "perfdrag")) {
+        wm_start_perfdrag();
+        wm_run();
+#endif
     } else if (str_eq(line, "pwd")) {
         cmd_pwd();
     } else if (str_eq(line, "cd")) {

@@ -44,6 +44,7 @@ void wm_request_exit(void);
 void wm_request_redraw(void);
 void wm_lock_screen(void);
 void wm_open_setup(void);
+void wm_start_perfdrag(void);
 
 win_t *wm_create_window(const char *title, int x, int y, int w, int h,
                         int resizable, int min_w, int min_h,

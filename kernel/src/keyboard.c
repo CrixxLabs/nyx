@@ -2,6 +2,7 @@
 #include "keyboard.h"
 #include "idt.h"
 #include "io.h"
+#include "perf.h"
 #include "serial.h"
 #include "framebuffer.h"
 
@@ -144,6 +145,7 @@ static void keyboard_irq_handler(struct interrupt_frame *frame) {
     }
 
     uint8_t scancode = inb(PS2_DATA_PORT);
+    perf_mark_input_irq();
 
     /* Handle extended 0xE0 prefix sequences (Alt+Left / Alt+Right window snapping) */
     if (scancode == 0xE0) {

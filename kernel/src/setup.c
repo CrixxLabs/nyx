@@ -53,7 +53,7 @@ static void draw_step_welcome(int x, int y, int mx, int my) {
     uint32_t acc_soft = og_accent_soft();
     uint32_t acc_glow = og_accent_glow();
 
-    gfx_text(x + 28, y + 66, "Welcome to Nyx OS v4.1", OG_TEXT, &g_font_display);
+    gfx_text(x + 28, y + 66, "Welcome to Nyx OS v4.2", OG_TEXT, &g_font_display);
     gfx_text(x + 28, y + 98, "Privacy-first, offline-ready, zero-bloat x86_64 desktop.",
              OG_TEXT_MUTED, &g_font_ui);
 

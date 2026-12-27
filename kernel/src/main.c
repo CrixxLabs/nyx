@@ -24,6 +24,7 @@
 #include "crypto.h"
 #include "pipe.h"
 #include "privacy.h"
+#include "perf.h"
 #include "elf.h"
 #include "compositor.h"
 #include "keyboard.h"
@@ -199,7 +200,7 @@ void kmain(void) {
 
     /* 2. Initialize COM1 serial port for instant QEMU debug output */
     serial_init();
-    serial_print("\n=== NYX OS (CrixxLabs/nyx) v4.1 - Hardening, Unspoofable Privacy & Mallory ===\n");
+    serial_print("\n=== NYX OS (CrixxLabs/nyx) v4.2 - Frame Pacing, Smoothness & Cheap Liquid Glass ===\n");
 
     /* 3. Verify required Limine responses */
     if (!framebuffer_request.response ||
@@ -237,7 +238,7 @@ void kmain(void) {
 
     fb_set_cursor(2, 8);
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("CrixxLabs/nyx  |  v4.1  |  Hardening + Unspoofable Privacy\n");
+    fb_print("CrixxLabs/nyx  |  v4.2  |  60Hz Frame Pacer + Liquid Glass\n");
 
     /* 6. Framebuffer & serial readiness */
     fb_set_cursor(0, 12);
@@ -444,7 +445,16 @@ void kmain(void) {
     print_ok("PS/2 Keyboard online (IRQ1, Scancode Set 1)");
 
     mouse_init((int32_t)fb->width, (int32_t)fb->height);
-    print_ok("PS/2 Mouse online (IRQ12)");
+    serial_print("[OK] PS/2 Mouse online (IRQ12, ");
+    serial_print_dec((uint64_t)mouse_get_rate_hz());
+    serial_print(" Hz)\n");
+    fb_print("  ");
+    fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
+    fb_print("[OK]");
+    fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
+    fb_print(" PS/2 Mouse online (IRQ12, ");
+    fb_print_dec((uint64_t)mouse_get_rate_hz());
+    fb_print(" Hz)\n");
 
     wm_init(fb);
     print_ok("Obsidian Glass 2.5 compositor ready (4 wallpapers + fast cursor blit)");
@@ -455,6 +465,8 @@ void kmain(void) {
     print_ok("Interrupts enabled (sti)");
 
     __asm__ volatile ("sti");
+
+    perf_init();
 
     /* Boot-time verification: distinct CR3 isolation + libnyx C ELF64 + CAP_NET */
     {

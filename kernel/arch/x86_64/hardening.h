@@ -22,6 +22,9 @@ int hardening_has_umip(void);
 /* Audits 4-level page tables for W^X violations (writable + executable). */
 int hardening_audit_wx(uint64_t pml4_phys, uint64_t *out_user_wx, uint64_t *out_ktext_wx);
 
+/* Audits IA32_PAT + framebuffer PTEs and ensures Write-Combining (WC) is active. */
+void hardening_fb_wc_audit(uint64_t fb_virt, uint64_t fb_bytes);
+
 /* Logs boot hardening summary to COM1. */
 void hardening_log_status(void);
 

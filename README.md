@@ -1,13 +1,42 @@
-# Nyx OS — v4.1 (Hardening, Unspoofable Privacy & "Mallory" Proof)
+# Nyx OS — v4.2 (Frame Pacing, Measured Smoothness & Cheap Liquid Glass)
 
 > **Privacy by Capability. Isolation by Hardware. Speed by Minimalism.**
 > A standalone, bare-metal, 64-bit, privacy-first operating system engineered from scratch in C and x86_64 Assembly on the Limine boot protocol by **CrixxLabs**.
 
-**`x86_64 Bare Metal`** · **`SMEP / SMAP / NX / WP / FMASK`** · **`W^X Audited`** · **`E1000 Bus-Master Ghost Mode`** · **`Mallory Verified`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
+**`x86_64 Bare Metal`** · **`5x Faster Compositor`** · **`99% Idle CPU`** · **`WC/PAT Verified`** · **`200 Hz Mouse`** · **`16.16 Springs`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
 
 ---
 
-## What's New in `v4.1` — Hardening, Unspoofable Privacy & "Mallory" Proof
+## What's New in `v4.2` — Frame Pacing, Measured Smoothness & Cheap Liquid Glass
+
+- **Non-Blocking Frame-Time Telemetry (`perf.c`, `serial.c`)**:
+  - Fixed **`128 x 250 us` histograms** (zero sorting, zero dynamic allocation) tracking composite time, VRAM present time, input-to-present latency, dirty pixels, missed 16.6 ms budgets, and idle CPU %.
+  - Emits one `PERF` line per second via an **asynchronous COM1 TX ring buffer** (`serial_async_write` / `serial_tx_pump`).
+  - Debug-only (`DEBUG_PERF=1`) deterministic 10-second `perfdrag` replay command for apples-to-apples before/after measurement (excluded from release builds).
+- **WC/PAT Framebuffer Audit & RAM-Only Dirty-Rect Pipeline (`hardening.c`, `compositor.c`)**:
+  - Audits `IA32_PAT` (`0x277`) and leaf PTE covering the Limine GOP framebuffer (`FB PAT=0x0000010500070406 leaf=2M pte=0x00000000FD0010EB type=WC`). Enables `PA1=WC` automatically if a firmware leaves it uncached.
+  - **Zero VRAM reads**, coalescing damage-rectangle list (`MAX_DAMAGE=16`), clipped wallpaper restore (`gfx_begin_frame_rect`), **`rep movsq` + `rep movsb`** contiguous span blit.
+  - Division-free shift-based alpha blending, reciprocal-multiply separable blur, outer-band drop shadows, and solid high-contrast window bodies.
+- **60 Hz / 120 Hz Frame Pacer, 200 Hz Mouse & 16.16 Springs (`wm.c`, `mouse.c`, `spring.h`)**:
+  - **60 Hz** presentation pacing with **120 Hz** fixed-timestep FPU-free critically damped `spring_t` (`16.16` fixed-point) animation steps (driving smooth dock icon hover lift).
+  - PS/2 mouse configured to **200 Hz** (`0xF3, 200`, verified ACK `0xFA`, clean 100 Hz fallback).
+  - Renders **only** when dirty or animating; idle clock refresh narrowed to a 1 Hz topbar-only damage rect.
+
+### Measured Before vs. After (`perfdrag` 10s Deterministic Window Drag, QEMU `-cpu qemu64,+smep,+smap`)
+
+| Metric | Before (`v4.1` baseline) | After (`v4.2`) | Change |
+| :--- | :--- | :--- | :--- |
+| Composite avg (`comp_us_avg`) | `~50,000 us` (`47-56 ms`) | **`~9,000-11,200 us`** | **~5.0x faster** |
+| Composite `p95` | `31,750+ us` (cap) | **`11,750-15,000 us`** | **>2.5x lower** |
+| VRAM present `p99` | `2,250-3,250 us` | **`1,250-2,000 us`** (steady) | **~1.8x faster** |
+| Missed 16.6 ms frames/s | `19-21 / 20` (100%) | **`0-2 / 49`** (96-100% hit) | **~95% fewer misses** |
+| Drag FPS | `~19-21 FPS` | **`~47-50 FPS`** *(100 Hz PIT `hlt` quantum)* | **~2.5x higher FPS** |
+| CPU idle during drag | `0%` | **`40-54%`** | **+47% headroom** |
+| Idle desktop (`dirty_px` / `idle_pct`) | `5 frames/s`, `5,120,000 px`, `75%` idle | **`1 frame/s`**, **`43,712 px`**, **`99%` idle** | **117x fewer idle px** |
+
+*(Honest note: because the PIT timer wakes `hlt` at 100 Hz / 10 ms granularity, a frame taking ~9 ms sleeps until the next 10 ms boundary (~50 FPS). Moving wakeups to a higher-frequency APIC/HPET timer in a future pass will lock straight onto 60.0 FPS.)*
+
+## What Shipped in `v4.1` — Hardening, Unspoofable Privacy & "Mallory" Proof
 
 > Full security boundary analysis, honest limitations, and non-goals: **[`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)**
 
@@ -110,12 +139,12 @@
 
 ---
 
-## Target Hardware & Footprint Invariants (`v4.1`)
+## Target Hardware & Footprint Invariants (`v4.2`)
 
 | Artifact / Runtime Telemetry | Measured Value | Engineering Target |
 | :--- | :--- | :--- |
-| Kernel ELF (`build/nyx.elf`) | **`345K`** | Minimal freestanding higher-half ELF |
-| Bootable ISO (`build/nyx.iso`) | **`4.3M`** (`2186` sectors) | Compact hybrid BIOS + UEFI Live ISO |
+| Kernel ELF (`build/nyx.elf`) | **`355K`** | Minimal freestanding higher-half ELF |
+| Bootable ISO (`build/nyx.iso`) | **`4.3M`** (`2191` sectors) | Compact hybrid BIOS + UEFI Live ISO |
 | Persistent Disk (`build/nyx_disk.img`) | **`8.0M`** (raw ATA IDE) | Survives reboots (`NYXFS002`, auto-migrates `NYXFS001`) |
 | `build/user/hello.elf` | **`9.6K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/sysstat.elf` | **`9.5K`** | Static freestanding Ring 3 C binary (`libnyx`) |

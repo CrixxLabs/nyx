@@ -1453,7 +1453,7 @@ static void about_draw(win_t *w, int cx, int cy, int cw, int ch) {
     int pad = 22;
 
     gfx_text(cx + pad, cy + pad, "NYX", acc_glow, &g_font_display);
-    gfx_text(cx + pad + 66, cy + pad + 2, "CrixxLabs / nyx v4.1", OG_TEXT, &g_font_ui_bold);
+    gfx_text(cx + pad + 66, cy + pad + 2, "CrixxLabs / nyx v4.2", OG_TEXT, &g_font_ui_bold);
     gfx_text(cx + pad + 66, cy + pad + 18, "Liquid Glass + Spotlight + NyxFS v2 + Crypto", OG_TEXT_MUTED, &g_font_ui);
     gfx_rect_alpha(cx + pad, cy + pad + 42, cw - pad * 2, 1, OG_BORDER_SUBTLE, 200);
 
@@ -2104,7 +2104,7 @@ void apps_menu_action(int win_id, int action) {
 
 void apps_create_all(void) {
     term_clear();
-    term_append_str("  Nyx OS v4.1 - Hardening (SMEP/SMAP/NX/FMASK) + Ghost HW + Mallory Proof\n");
+    term_append_str("  Nyx OS v4.2 - 60Hz Pacer + Dirty Rects + 16.16 Springs + Cheap Liquid Glass\n");
     term_append_str("  Try: pwd | cd /etc | ls | wc | tree / | ghost on | ls /etc | wc | cap-test\n");
     term_append_str("  Keys: Ctrl+Space Spotlight | Alt+Left/Right Snap | Ctrl+T/F/W/E/Q\n\n");
 

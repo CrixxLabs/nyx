@@ -316,3 +316,97 @@ int copy_cstr_from_user(char *kdst, size_t max_len, uint64_t uaddr) {
     kdst[max_len - 1] = '\0';
     return -1;
 }
+
+#define MSR_IA32_PAT 0x277U
+
+static const char *pat_type_name(uint8_t t) {
+    switch (t & 7U) {
+        case 0: return "UC";
+        case 1: return "WC";
+        case 4: return "WT";
+        case 5: return "WP";
+        case 6: return "WB";
+        case 7: return "UC-";
+        default: return "RSV";
+    }
+}
+
+static uint64_t *lookup_leaf_pte(uint64_t pml4_phys, uint64_t virt, int *out_is_huge) {
+    uint64_t hhdm = pmm_get_hhdm_offset();
+    if (pml4_phys == 0 || hhdm == 0) return NULL;
+    uint64_t *pml4 = (uint64_t *)((pml4_phys & VMM_ADDR_MASK) + hhdm);
+    uint64_t e4 = pml4[(virt >> 39) & 0x1FFULL];
+    if (!(e4 & VMM_FLAG_PRESENT)) return NULL;
+
+    uint64_t *pdpt = (uint64_t *)((e4 & VMM_ADDR_MASK) + hhdm);
+    uint64_t e3 = pdpt[(virt >> 30) & 0x1FFULL];
+    if (!(e3 & VMM_FLAG_PRESENT)) return NULL;
+    if (e3 & VMM_FLAG_HUGE) { if (out_is_huge) *out_is_huge = 2; return &pdpt[(virt >> 30) & 0x1FFULL]; }
+
+    uint64_t *pd = (uint64_t *)((e3 & VMM_ADDR_MASK) + hhdm);
+    uint64_t e2 = pd[(virt >> 21) & 0x1FFULL];
+    if (!(e2 & VMM_FLAG_PRESENT)) return NULL;
+    if (e2 & VMM_FLAG_HUGE) { if (out_is_huge) *out_is_huge = 1; return &pd[(virt >> 21) & 0x1FFULL]; }
+
+    uint64_t *pt = (uint64_t *)((e2 & VMM_ADDR_MASK) + hhdm);
+    if (!(pt[(virt >> 12) & 0x1FFULL] & VMM_FLAG_PRESENT)) return NULL;
+    if (out_is_huge) *out_is_huge = 0;
+    return &pt[(virt >> 12) & 0x1FFULL];
+}
+
+void hardening_fb_wc_audit(uint64_t fb_virt, uint64_t fb_bytes) {
+    uint64_t pml4 = vmm_get_kernel_pml4();
+    if (fb_virt == 0 || fb_bytes == 0 || pml4 == 0) return;
+
+    uint64_t pat = rdmsr(MSR_IA32_PAT);
+    int huge = 0;
+    uint64_t *pte = lookup_leaf_pte(pml4, fb_virt, &huge);
+    if (!pte) {
+        serial_print("[WARN] FB WC/PAT audit: leaf PTE not found for ");
+        serial_print_hex(fb_virt);
+        serial_print("\n");
+        return;
+    }
+
+    uint64_t entry = *pte;
+    uint32_t pwt = (entry & (1ULL << 3)) ? 1U : 0U;
+    uint32_t pcd = (entry & (1ULL << 4)) ? 1U : 0U;
+    uint32_t pat_bit = (huge > 0) ? ((entry & (1ULL << 12)) ? 1U : 0U)
+                                  : ((entry & (1ULL << 7))  ? 1U : 0U);
+    uint32_t pat_idx = (pat_bit << 2) | (pcd << 1) | pwt;
+    uint8_t  memtype = (uint8_t)((pat >> (pat_idx * 8)) & 0xFFULL);
+
+    serial_print("[OK] FB PAT=");
+    serial_print_hex(pat);
+    serial_print(" leaf=");
+    serial_print(huge == 2 ? "1G" : (huge == 1 ? "2M" : "4K"));
+    serial_print(" pte=");
+    serial_print_hex(entry);
+    serial_print(" type=");
+    serial_print(pat_type_name(memtype));
+
+    /* Ensure PA1 (index 1: PWT=1, PCD=0, PAT=0) is WC (0x01) and apply if framebuffer is not already WC */
+    if (memtype != 1U) {
+        uint64_t new_pat = (pat & ~(0xFFULL << 8)) | (0x01ULL << 8);
+        wrmsr(MSR_IA32_PAT, new_pat);
+
+        uint64_t step = (huge == 2) ? (1ULL << 30) : ((huge == 1) ? (1ULL << 21) : PAGE_SIZE);
+        uint64_t end  = fb_virt + fb_bytes;
+        for (uint64_t va = fb_virt & ~(step - 1); va < end; va += step) {
+            int h2 = 0;
+            uint64_t *p = lookup_leaf_pte(pml4, va, &h2);
+            if (!p) continue;
+            uint64_t e = *p;
+            e |= (1ULL << 3);   /* PWT=1 */
+            e &= ~(1ULL << 4);  /* PCD=0 */
+            if (h2 > 0) e &= ~(1ULL << 12);
+            else        e &= ~(1ULL << 7);
+            *p = e;
+            __asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
+        }
+        serial_print(" -> enabled WC (PA1=0x01, PWT=1, PCD=0)");
+    } else {
+        serial_print(" (already WC)");
+    }
+    serial_print("\n");
+}
