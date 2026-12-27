@@ -53,7 +53,7 @@ static void draw_step_welcome(int x, int y, int mx, int my) {
     uint32_t acc_soft = og_accent_soft();
     uint32_t acc_glow = og_accent_glow();
 
-    gfx_text(x + 28, y + 66, "Welcome to Nyx OS v3.1", OG_TEXT, &g_font_display);
+    gfx_text(x + 28, y + 66, "Welcome to Nyx OS v4.0", OG_TEXT, &g_font_display);
     gfx_text(x + 28, y + 98, "Privacy-first, offline-ready, zero-bloat x86_64 desktop.",
              OG_TEXT_MUTED, &g_font_ui);
 
@@ -62,7 +62,7 @@ static void draw_step_welcome(int x, int y, int mx, int my) {
     gfx_rounded_outline(x + 28, y + 128, WZ_W - 56, 40, 8, 0x24242E);
     gfx_circle_aa(x + 48, y + 148, 4, ata_is_present() ? OG_OK_GREEN : acc_glow, 255);
     gfx_text(x + 62, y + 140,
-             ata_is_present() ? "Detected Storage: Persistent ATA Disk (NYXFS001)"
+             ata_is_present() ? "Detected Storage: Persistent ATA Disk (NYXFS002)"
                               : "Detected Storage: Live Ramdisk (no ATA disk attached)",
              ata_is_present() ? OG_OK_GREEN : OG_TEXT, &g_font_ui_bold);
 
@@ -90,7 +90,7 @@ static void draw_step_welcome(int x, int y, int mx, int my) {
     gfx_circle_aa(ix + 22, cy + 28, 7, (!sel_live) ? acc_glow : OG_TEXT_DIM, 255);
     gfx_text(ix + 38, cy + 20, "Install / Configure Disk", OG_TEXT, &g_font_ui_bold);
     gfx_text(ix + 16, cy + 52, "Persists config & files", OG_TEXT_MUTED, &g_font_ui);
-    gfx_text(ix + 16, cy + 70, "to NYXFS001 when ATA disk", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text(ix + 16, cy + 70, "to NYXFS002 when ATA disk", OG_TEXT_MUTED, &g_font_ui);
     gfx_text(ix + 16, cy + 92, "is attached (safe fallback).", OG_TEXT_DIM, &g_font_ui);
 }
 

@@ -1,4 +1,4 @@
-# Nyx OS (CrixxLabs/nyx) — v3.2 Build System
+# Nyx OS (CrixxLabs/nyx) — v4.0 Build System
 
 BUILD_DIR    := build
 USER_OUT_DIR := $(BUILD_DIR)/user
@@ -170,7 +170,7 @@ run: iso
 
 release: clean iso
 	@echo ""
-	@echo "=== Nyx OS v3.2 Release Artifacts (CrixxLabs/nyx) ==="
+	@echo "=== Nyx OS v4.0 Release Artifacts (CrixxLabs/nyx) ==="
 	@ls -lh $(KERNEL_ELF) $(ISO_IMAGE) $(DISK_IMAGE) $(USER_ELFS)
 	@echo "====================================================="
 

@@ -4,6 +4,8 @@
 #include "vmm.h"
 #include "idt.h"
 #include "caps.h"
+#include "privacy.h"
+#include "serial.h"
 #include "sched.h"
 
 extern void *memcpy(void *restrict dest, const void *restrict src, size_t n);
@@ -324,6 +326,12 @@ static void e1000_read_mac(void) {
 }
 
 static int e1000_send_raw(const void *frame, size_t len) {
+    /* Layer 3 Ghost Mode: hardware driver TX kill-switch */
+    if (ghost_mode_enabled()) {
+        ghost_record_drop();
+        serial_print("[DENY] ghost_mode=ON e1000_send_raw dropped frame\n");
+        return -1;
+    }
     if (!g_net_up || !frame || len == 0 || len > E1000_BUF_SIZE) {
         return -1;
     }
@@ -771,6 +779,11 @@ static int resolve_next_hop_mac(uint32_t dst_ip_host, uint8_t out_mac[6]) {
  * -------------------------------------------------------------------------- */
 
 int net_ping(uint32_t ip_host_order, uint64_t *out_rtt_ticks) {
+    if (ghost_mode_enabled()) {
+        ghost_record_drop();
+        serial_print("[DENY] ghost_mode=ON net_ping blocked\n");
+        return -EPERM;
+    }
     if (!g_net_up) return -1;
 
     uint8_t dst_mac[6];
@@ -906,6 +919,11 @@ static size_t dns_skip_name(const uint8_t *msg, size_t msg_len, size_t off) {
 }
 
 int net_dns_resolve(const char *domain, uint32_t *out_ip_host) {
+    if (ghost_mode_enabled()) {
+        ghost_record_drop();
+        serial_print("[DENY] ghost_mode=ON net_dns_resolve blocked\n");
+        return -EPERM;
+    }
     if (!g_net_up || !domain || !out_ip_host || domain[0] == '\0') return -1;
 
     uint8_t query[256];

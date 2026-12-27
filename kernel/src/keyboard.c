@@ -152,10 +152,12 @@ static void keyboard_irq_handler(struct interrupt_frame *frame) {
     }
     if (g_extended) {
         g_extended = 0;
-        if (g_gui_mode && !(scancode & 0x80) && g_alt) {
+        if (g_gui_mode && !(scancode & 0x80)) {
             char gch = 0;
-            if (scancode == 0x4B) gch = KEY_ALT_LEFT;
-            else if (scancode == 0x4D) gch = KEY_ALT_RIGHT;
+            if (g_alt && scancode == 0x4B)      gch = KEY_ALT_LEFT;
+            else if (g_alt && scancode == 0x4D) gch = KEY_ALT_RIGHT;
+            else if (scancode == 0x48)          gch = KEY_UP;
+            else if (scancode == 0x50)          gch = KEY_DOWN;
             if (gch != 0) {
                 size_t next = (g_key_head + 1) % KEY_QUEUE_SIZE;
                 if (next != g_key_tail) {
@@ -198,6 +200,8 @@ static void keyboard_irq_handler(struct interrupt_frame *frame) {
             gch = KEY_CTRL_F;
         } else if (g_ctrl && scancode == 0x11) {
             gch = KEY_CTRL_W;
+        } else if (g_ctrl && scancode == 0x39) {
+            gch = KEY_CTRL_SPACE;
         } else if (g_ctrl && scancode == 0x10) {
             gch = KEY_CTRL_Q;
         } else {

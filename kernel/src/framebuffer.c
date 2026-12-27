@@ -329,6 +329,10 @@ void fb_set_capture_hook(fb_capture_fn_t fn) {
     g_capture_hook = fn;
 }
 
+fb_capture_fn_t fb_get_capture_hook(void) {
+    return g_capture_hook;
+}
+
 const uint8_t *fb_get_glyph(char c) {
     if (c < 0x20 || c > 0x7E) {
         c = '?';

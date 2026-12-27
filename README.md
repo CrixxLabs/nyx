@@ -1,13 +1,40 @@
-# Nyx OS — v3.2 (Obsidian Glass 2.5)
+# Nyx OS — v4.0 (Liquid Glass & Interactive Capability Privacy)
 
 > **Privacy by Capability. Isolation by Hardware. Speed by Minimalism.**
 > A standalone, bare-metal, 64-bit, privacy-first operating system engineered from scratch in C and x86_64 Assembly on the Limine boot protocol by **CrixxLabs**.
 
-**`x86_64 Bare Metal`** · **`Boot Splash`** · **`Window Snapping`** · **`Control Center`** · **`Unified Settings Hub`** · **`15 Native Apps`** · **`271K Kernel ELF`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
+**`x86_64 Bare Metal`** · **`Liquid Glass UI`** · **`Spotlight (Ctrl+Space)`** · **`3-Layer Ghost Mode`** · **`NyxFS v2`** · **`Ring-Buffer Pipes`** · **`ChaCha20 + HMAC Vault`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
 
 ---
 
-## What's New in `v3.2` — Boot Splash, Fluid Ergonomics & Security Essentials
+## What's New in `v4.0` — Liquid Glass & Interactive Capability Privacy
+
+- **Freestanding Crypto Core & Authenticated `Nyx Vault` (`crypto.c`, `NYXVLT01`)**:
+  - Pure freestanding **SHA-256** (FIPS 180-4), **HMAC-SHA256** (RFC 2104), **ChaCha20** (RFC 8439), and **PBKDF2-HMAC-SHA256** (2048 rounds, 16-byte salt), plus volatile `crypto_memzero()` and constant-time MAC comparison.
+  - Boot-time **Known-Answer Self-Tests (KAT)** verified every boot on COM1 (`SHA-256`, `HMAC-SHA256`, `ChaCha20`).
+  - **Nyx Vault** seals `/etc/vault.bin` with Encrypt-then-MAC (`NYXVLT01`, fresh nonce per save); wrong passphrase fails HMAC verification and zeroes key material.
+  - *Honest Entropy Note:* Combines `RDRAND` (when exposed by CPUID) with `RDTSC`, PIT ticks, and jitter. In QEMU without `RDRAND`, entropy is `RDTSC+PIT` (best-effort, not a hardware TRNG).
+- **`NyxFS v2` Hierarchical Directories & Safe Migration (`nyxfs.c`, `NYXFS002`)**:
+  - Strict path normalizer `nyxfs_resolve_path()` handling `/`, relative `cwd`, `.`, `..` (clamped at `/`), `//`, and trailing slashes.
+  - True directory operations (`mkdir`, `rmdir`, `rm -r`, `listdir` direct children only, `pwd`, `cd`, `tree`) plus **Files** app folder navigation (`Up` button + click-to-enter).
+  - **Backward-Compatible Migration:** Automatically detects legacy `NYXFS001` disks, creates intermediate parent dirs, preserves `/etc/nyx.conf`, `/etc/user.conf`, and `/etc/nyx.setup_done`, and upgrades in-place to `NYXFS002`.
+- **Kernel Ring-Buffer Pipes & Shell Pipelines (`pipe.c`, `shell.c`)**:
+  - Fixed pool of `8` bounded `4096`-byte circular ring-buffer pipes with clean wrap-around and EOF handling (verified at boot via `pipe_selftest()`).
+  - Multi-stage shell pipelines (`|`) supporting `wc`, `grep`/`find [-i]`, `head [n]`, `tail [n]`, and `sort` (e.g., `ls /etc | wc`, `apps | find net`, `cat /etc/nyx.conf | grep theme`).
+  - *Scope Note:* These are **kernel ring-buffer pipes + internal shell pipelines** (full POSIX CoW `fork()`/`execve()` remains scoped for `v4.1+`).
+- **3-Layer Ghost Mode Kill-Switch & Non-Blocking Permission Modals (`privacy.c`, `caps.c`, `net.c`)**:
+  - **Layer 1 (Scheduler):** Immediately revokes `CAP_NET` from all non-`ADMIN` tasks (never silently auto-re-granted on `ghost off`).
+  - **Layer 2 (Syscall Gate):** Denies `SYS_NET_*` immediately with `-EPERM` and `[DENY] ghost_mode=ON`.
+  - **Layer 3 (E1000 Driver):** Drops outbound frames in `e1000_send_raw()` and increments `ghost_dropped_packets()`.
+  - **Non-Blocking Permission Request Modal:** Failed syscalls still return `-EPERM` immediately (zero deadlock!); in interactive desktop mode they enqueue deduplicated floating modals with **Allow Once**, **Allow Session**, and **Deny** (or non-grantable `Blocked by Ghost Mode`). Trigger anytime with `cap-test` or **Privacy & Tasks -> Test Prompt**.
+- **Liquid Glass UI, Adaptive Menu Bar & Qubes Trust Dots (`wm.c`)**:
+  - Solid high-contrast content panes paired with translucent frosted chrome (menu bar, dock, Control Center, Spotlight, modals).
+  - Dynamic **Adaptive Menu Bar** left side (`NYX` + active app + wired **`File` / `Edit` / `View`** dropdowns) and non-overlapping right status pills (`Search`, `Ghost`, `NET`/`OFF`, `CAPS`, `RAM`, `Clock`, `CLI`, `PWR`).
+  - **Qubes-Style Titlebar Trust Dots:** **Emerald** (`LOCAL`), **Ice Cyan** (`FS`), **Crimson** (`NET`, shifting dynamically to **Amber** `GHOST` when Ghost Mode is ON).
+- **Spotlight Universal Launcher (`Ctrl+Space`, `spotlight.c`)**:
+  - Searches all **15 native apps**, live **`NyxFS v2` files & dirs**, all **7 Settings Hub tabs**, quick system commands, and a **safe recursive-descent inline integer math evaluator** (`+ - * / %`, parentheses, depth cap `<= 16`, divide-by-zero handling).
+
+## What Shipped in `v3.2` — Boot Splash, Fluid Ergonomics & Security Essentials
 
 - **Obsidian Glass Boot Splash (`splash.c`)**: Centered glowing **NYX** diamond emblem on pure `#08080C` with an animated progress bar and stage captions (`Initializing paging...`, `Starting capability core...`, `Mounting NyxFS...`, `Launching Obsidian Glass...`), ~1.1s total, cleanly skipped in **Safe Mode / CLI** boot.
 - **macOS + Windows UI Fluidity & Control Center (`wm.c`, `keyboard.c`)**:
@@ -61,18 +88,20 @@
 
 ---
 
-## Target Hardware & Footprint Invariants (`v3.2`)
+## Target Hardware & Footprint Invariants (`v4.0`)
 
 | Artifact / Runtime Telemetry | Measured Value | Engineering Target |
 | :--- | :--- | :--- |
-| Kernel ELF (`build/nyx.elf`) | **`271K`** | Minimal freestanding higher-half ELF |
-| Bootable ISO (`build/nyx.iso`) | **`4.2M`** (`2149` sectors) | Compact hybrid BIOS + UEFI Live ISO |
-| Persistent Disk (`build/nyx_disk.img`) | **`8.0M`** (raw ATA IDE) | Survives reboots (`NYXFS001` @ LBA `2048+`) |
+| Kernel ELF (`build/nyx.elf`) | **`324K`** | Minimal freestanding higher-half ELF |
+| Bootable ISO (`build/nyx.iso`) | **`4.3M`** (`2175` sectors) | Compact hybrid BIOS + UEFI Live ISO |
+| Persistent Disk (`build/nyx_disk.img`) | **`8.0M`** (raw ATA IDE) | Survives reboots (`NYXFS002`, auto-migrates `NYXFS001`) |
 | `build/user/hello.elf` | **`9.6K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/sysstat.elf` | **`9.5K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/nyxcat.elf` | **`9.3K`** | Static freestanding Ring 3 C binary (`libnyx`) |
-| Idle Physical RAM (desktop) | **`~9 / 254 MB`** (`245 MB` free) | `< 300 MB` (hard ceiling `< 800 MB`) |
+| Idle Physical RAM (desktop) | **`~8 / 253 MB`** (`245 MB` free) | `< 300 MB` (hard ceiling `< 800 MB`) |
 | Compiler Hygiene | **`0 warnings`** | `-std=gnu11 -O2 -Wall -Wextra -Werror` |
+
+*(Tip: To replay the first-boot OOBE Setup Wizard on persistent disk, delete `build/nyx_disk.img` or run `setup` in Terminal.)*
 
 ---
 
@@ -122,11 +151,12 @@
 | 9 | **Nyx Clock** | Apps | `CAP_CLOCK` | Live uptime clock, Stopwatch (Start/Pause/Reset), Timer + beep |
 | 10 | **Nyx Draw** | Apps | `CAP_NONE` | Smooth 32bpp pixel sketch canvas with 5 color swatches |
 | 11 | **Nyx Pkg** | Apps | `CAP_FS_READ` | Offline manager for bundled `/bin/*.elf` Ring 3 packages |
-| 12 | **Nyx Vault** | Apps | `CAP_FS_RW` | Offline PIN-gated secret notes (XOR cipher; AES-GCM in `v4.0`) |
+| 12 | **Nyx Vault** | Apps | `CAP_FS_RW` | Authenticated `NYXVLT01` vault (PBKDF2 + ChaCha20 + HMAC-SHA256) |
 | 13 | **Nyx Viewer** | Apps | `CAP_FS_READ` | Read-only Text / Hex-dump file inspector for `NyxFS` |
 | 14 | **Nyx Backup** | Apps | `CAP_FS_RW` | Snapshot & restore `/etc/nyx.conf` + `/etc/user.conf` |
 
 ### Window Management & Shortcuts
+- `Ctrl+Space` (or top-bar `Search`) — Open **Spotlight** universal launcher (apps, files, Settings tabs, commands, math)
 - `Alt+Left` / `Alt+Right` (or drag to left/right edge) — Snap focused window to 50% half-screen
 - Drag to top edge (or titlebar `[]`) — Maximize / restore window
 - `Alt+Tab` — Cycle visible windows · `Ctrl+T/F/W/E/Q` — Open/focus/close core apps

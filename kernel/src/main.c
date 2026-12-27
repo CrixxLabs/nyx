@@ -20,6 +20,9 @@
 #include "hw_probe.h"
 #include "config.h"
 #include "splash.h"
+#include "crypto.h"
+#include "pipe.h"
+#include "privacy.h"
 #include "elf.h"
 #include "compositor.h"
 #include "keyboard.h"
@@ -195,7 +198,7 @@ void kmain(void) {
 
     /* 2. Initialize COM1 serial port for instant QEMU debug output */
     serial_init();
-    serial_print("\n=== NYX OS (CrixxLabs/nyx) v3.2 - Splash + Snapping + Settings Hub + 15 Apps ===\n");
+    serial_print("\n=== NYX OS (CrixxLabs/nyx) v4.0 - Liquid Glass & Interactive Capability Privacy ===\n");
 
     /* 3. Verify required Limine responses */
     if (!framebuffer_request.response ||
@@ -233,7 +236,7 @@ void kmain(void) {
 
     fb_set_cursor(2, 8);
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("CrixxLabs/nyx  |  v3.2  |  Splash + Settings Hub + 15 Apps\n");
+    fb_print("CrixxLabs/nyx  |  v4.0  |  Liquid Glass + Interactive Privacy\n");
 
     /* 6. Framebuffer & serial readiness */
     fb_set_cursor(0, 12);
@@ -335,9 +338,14 @@ void kmain(void) {
         print_err_and_halt("NyxFS initialization failed.");
     }
     if (nyxfs_was_loaded_from_disk()) {
+        if (nyxfs_was_migrated_v1()) {
+            serial_print("[OK] Migrated NYXFS001 -> NYXFS002 cleanly preserving user files\n");
+        }
         serial_print("[OK] NyxFS restored from ATA disk (");
         serial_print_dec(nyxfs_get_restored_count());
-        serial_print(" nodes) + /bin/*.elf\n");
+        serial_print(" nodes, ");
+        serial_print(nyxfs_format_name());
+        serial_print(") + /bin/*.elf\n");
         fb_print("  ");
         fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
         fb_print("[OK]");
@@ -346,7 +354,7 @@ void kmain(void) {
         fb_print_dec(nyxfs_get_restored_count());
         fb_print(" nodes) + /bin/*.elf\n");
     } else {
-        print_ok("NyxFS live ramdisk active (defaults + /bin/*.elf, no ATA disk)");
+        print_ok("NyxFS live ramdisk active (NYXFS002 defaults + /bin/*.elf, no ATA disk)");
     }
 
     (void)pci_init();
@@ -387,6 +395,20 @@ void kmain(void) {
     serial_print(" Audio=");
     serial_print_dec((uint64_t)hw->pci_audio_count);
     serial_print("\n");
+
+    if (crypto_selftest() == 0) {
+        serial_print("[OK] crypto KAT passed (SHA-256, HMAC-SHA256, ChaCha20) | entropy=");
+        serial_print(crypto_entropy_source());
+        serial_print("\n");
+    } else {
+        print_err_and_halt("crypto KAT self-test FAILED!");
+    }
+
+    if (pipe_selftest() == 0) {
+        serial_print("[OK] pipe ring-buffer selftest passed (4096 B wrap-around + EOF)\n");
+    } else {
+        print_err_and_halt("pipe ring-buffer self-test FAILED!");
+    }
 
     /* Load saved config, theme, wallpaper, privacy profile, audio & setup marker */
     config_load();

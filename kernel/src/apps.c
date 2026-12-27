@@ -17,6 +17,8 @@
 #include "audio.h"
 #include "hw_probe.h"
 #include "config.h"
+#include "privacy.h"
+#include "crypto.h"
 #include "elf.h"
 
 extern uint8_t __kernel_start[];
@@ -265,17 +267,34 @@ static void term_key(win_t *w, char key) {
 static int  g_files_selected = -1;
 static int  g_files_seq      = 1;
 static char g_files_msg[64]  = "";
+static char g_files_cwd[NYXFS_MAX_PATH] = "/";
+static int  g_files_list[NYXFS_MAX_NODES];
+static int  g_files_list_count = 0;
+
+void apps_open_files_dir(const char *dir_path) {
+    if (!dir_path) return;
+    char norm[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path("/", dir_path, norm, sizeof(norm)) == 0 && nyxfs_is_dir(norm)) {
+        a_copy(g_files_cwd, norm, sizeof(g_files_cwd));
+        g_files_selected = -1;
+    }
+    wm_open_or_focus(1);
+}
+
+static void files_refresh_dir(void) {
+    g_files_list_count = nyxfs_listdir(g_files_cwd, g_files_list, NYXFS_MAX_NODES);
+    if (g_files_list_count < 0) {
+        a_copy(g_files_cwd, "/", sizeof(g_files_cwd));
+        g_files_list_count = nyxfs_listdir("/", g_files_list, NYXFS_MAX_NODES);
+    }
+}
 
 static void files_ensure_selection(void) {
-    if (g_files_selected >= 0 && g_files_selected < NYXFS_MAX_NODES) {
-        const nyxfs_node_t *n = nyxfs_get_node((size_t)g_files_selected);
-        if (n && n->type != NYXFS_FREE) return;
+    files_refresh_dir();
+    for (int i = 0; i < g_files_list_count; i++) {
+        if (g_files_list[i] == g_files_selected) return;
     }
-    for (int i = 0; i < NYXFS_MAX_NODES; i++) {
-        const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
-        if (n && n->type == NYXFS_FILE) { g_files_selected = i; return; }
-    }
-    g_files_selected = -1;
+    g_files_selected = (g_files_list_count > 0) ? g_files_list[0] : -1;
 }
 
 static void files_draw(win_t *w, int cx, int cy, int cw, int ch) {
@@ -285,12 +304,13 @@ static void files_draw(win_t *w, int cx, int cy, int cw, int ch) {
     uint32_t acc_soft = og_accent_soft();
 
     int pad = 14;
-    /* Toolbar */
-    draw_btn(cx + pad, cy + pad, 92, 26, "New File", 0);
-    draw_btn(cx + pad + 100, cy + pad, 102, 26, "New Folder", 0);
-    draw_btn(cx + pad + 210, cy + pad, 74, 26, "Delete", 1);
+    /* Toolbar + hierarchical Up button */
+    draw_btn(cx + pad, cy + pad, 52, 26, "Up", 0);
+    draw_btn(cx + pad + 60, cy + pad, 86, 26, "New File", 0);
+    draw_btn(cx + pad + 154, cy + pad, 96, 26, "New Folder", 0);
+    draw_btn(cx + pad + 258, cy + pad, 68, 26, "Delete", 1);
     if (g_files_msg[0] != '\0') {
-        gfx_text_clipped(cx + pad + 298, cy + pad + 5, cw - 320, g_files_msg, OG_OK_GREEN, &g_font_ui);
+        gfx_text_clipped(cx + pad + 338, cy + pad + 5, cw - 360, g_files_msg, OG_OK_GREEN, &g_font_ui);
     }
 
     int top_y = cy + pad + 34;
@@ -304,11 +324,12 @@ static void files_draw(win_t *w, int cx, int cy, int cw, int ch) {
     gfx_rounded_rect(right_x, top_y, right_w, body_h, 8, OG_SURFACE_DARK, 240);
     gfx_rounded_outline(right_x, top_y, right_w, body_h, 8, 0x24242E);
 
-    gfx_text(cx + pad + 14, top_y + 10, "NYXFS NODES", acc_glow, &g_font_ui_bold);
+    gfx_text_clipped(cx + pad + 12, top_y + 10, left_w - 24, g_files_cwd, acc_glow, &g_font_mono);
     gfx_rect_alpha(cx + pad + 8, top_y + 30, left_w - 16, 1, 0x24242E, 255);
 
     int row_y = top_y + 38;
-    for (int i = 0; i < NYXFS_MAX_NODES; i++) {
+    for (int li = 0; li < g_files_list_count; li++) {
+        int i = g_files_list[li];
         const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
         if (!n || n->type == NYXFS_FREE) continue;
         if (row_y + 22 > top_y + body_h - 8) break;
@@ -321,29 +342,31 @@ static void files_draw(win_t *w, int cx, int cy, int cw, int ch) {
 
         int is_elf = (n->type == NYXFS_FILE && is_elf_path(n->path));
         const char *badge = (n->type == NYXFS_DIR) ? "DIR" : (is_elf ? "ELF" : "FILE");
-        uint32_t bcol = (n->type == NYXFS_DIR) ? OG_TEXT_DIM :
-                        (is_elf ? OG_OK_GREEN : acc_glow);
+        uint32_t bcol = (n->type == NYXFS_DIR) ? 0x38BDF8 : (is_elf ? OG_OK_GREEN : acc_glow);
+
+        /* Display basename inside current directory */
+        const char *base = n->path;
+        for (const char *q = n->path; *q; q++) if (*q == '/') base = q + 1;
 
         gfx_text(cx + pad + 16, row_y + 1, badge, bcol, &g_font_ui_bold);
-        gfx_text_clipped(cx + pad + 54, row_y + 1, left_w - 66, n->path,
+        gfx_text_clipped(cx + pad + 54, row_y + 1, left_w - 66, base,
                          sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_mono);
         row_y += 22;
     }
 
     if (g_files_selected < 0) {
-        gfx_text(right_x + 16, top_y + 18, "No file selected.", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(right_x + 16, top_y + 18, "(empty directory)", OG_TEXT_MUTED, &g_font_ui);
         return;
     }
     const nyxfs_node_t *sel = nyxfs_get_node((size_t)g_files_selected);
     if (!sel) return;
 
-    gfx_text_clipped(right_x + 14, top_y + 10, right_w - 170, sel->path, acc_glow, &g_font_ui_bold);
-    if (sel->type == NYXFS_FILE) {
-        if (is_elf_path(sel->path)) {
-            draw_btn(right_x + right_w - 114, top_y + 4, 102, 24, "Run in Term", 1);
-        } else {
-            draw_btn(right_x + right_w - 114, top_y + 4, 102, 24, "Open in Pad", 1);
-        }
+    gfx_text_clipped(right_x + 14, top_y + 10, right_w - 130, sel->path, acc_glow, &g_font_ui_bold);
+    if (sel->type == NYXFS_DIR) {
+        draw_btn(right_x + right_w - 114, top_y + 4, 102, 24, "Open Dir", 1);
+    } else if (sel->type == NYXFS_FILE) {
+        draw_btn(right_x + right_w - 114, top_y + 4, 102, 24,
+                 is_elf_path(sel->path) ? "Run in Term" : "Open in Pad", 1);
     }
     gfx_rect_alpha(right_x + 8, top_y + 32, right_w - 16, 1, 0x24242E, 255);
 
@@ -392,54 +415,69 @@ static void files_draw(win_t *w, int cx, int cy, int cw, int ch) {
 
 static void files_click(win_t *w, int rx, int ry, int button) {
     (void)button;
-    int pad = 14, left_w = 248;
-    int cw = w->w - 2;
+    int pad = 14, left_w = 248, cw = w->w - 2;
+    files_refresh_dir();
 
     /* Toolbar buttons */
     if (ry >= pad && ry < pad + 26) {
-        char path[NYXFS_MAX_PATH];
-        size_t p = 0;
-        path[0] = '\0';
-        if (rx >= pad && rx < pad + 92) {
-            a_append(path, sizeof(path), &p, "/home/user/note");
-            a_append_dec(path, sizeof(path), &p, (uint64_t)g_files_seq++);
-            a_append(path, sizeof(path), &p, ".txt");
-            if (nyxfs_write(path, "New note.\n", 10) == 0) {
+        if (rx >= pad && rx < pad + 52) {
+            char up[NYXFS_MAX_PATH];
+            if (nyxfs_resolve_path(g_files_cwd, "..", up, sizeof(up)) == 0) {
+                a_copy(g_files_cwd, up, sizeof(g_files_cwd));
+                g_files_selected = -1;
+            }
+            return;
+        }
+        char name[32], path[NYXFS_MAX_PATH];
+        size_t p = 0; name[0] = '\0';
+        if (rx >= pad + 60 && rx < pad + 146) {
+            a_append(name, sizeof(name), &p, "note");
+            a_append_dec(name, sizeof(name), &p, (uint64_t)g_files_seq++);
+            a_append(name, sizeof(name), &p, ".txt");
+            if (nyxfs_resolve_path(g_files_cwd, name, path, sizeof(path)) == 0 &&
+                nyxfs_write(path, "New note.\n", 10) == 0) {
                 if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
                 a_copy(g_files_msg, "Created file", sizeof(g_files_msg));
             }
             return;
         }
-        if (rx >= pad + 100 && rx < pad + 202) {
-            a_append(path, sizeof(path), &p, "/home/user/dir");
-            a_append_dec(path, sizeof(path), &p, (uint64_t)g_files_seq++);
-            if (nyxfs_create(path, NYXFS_DIR) == 0) {
+        if (rx >= pad + 154 && rx < pad + 250) {
+            a_append(name, sizeof(name), &p, "dir");
+            a_append_dec(name, sizeof(name), &p, (uint64_t)g_files_seq++);
+            if (nyxfs_resolve_path(g_files_cwd, name, path, sizeof(path)) == 0 &&
+                nyxfs_mkdir(path) == 0) {
                 if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
                 a_copy(g_files_msg, "Created folder", sizeof(g_files_msg));
             }
             return;
         }
-        if (rx >= pad + 210 && rx < pad + 284 && g_files_selected >= 0) {
+        if (rx >= pad + 258 && rx < pad + 326 && g_files_selected >= 0) {
             const nyxfs_node_t *sel = nyxfs_get_node((size_t)g_files_selected);
             if (sel && sel->type != NYXFS_FREE && !is_elf_path(sel->path)) {
-                (void)nyxfs_delete(sel->path);
-                if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
-                g_files_selected = -1;
-                a_copy(g_files_msg, "Deleted node", sizeof(g_files_msg));
+                int rc = nyxfs_rm(sel->path, 0);
+                if (rc == -2) a_copy(g_files_msg, "Dir not empty (use rm -r)", sizeof(g_files_msg));
+                else if (rc == 0) {
+                    if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
+                    g_files_selected = -1;
+                    a_copy(g_files_msg, "Deleted node", sizeof(g_files_msg));
+                }
             }
             return;
         }
     }
 
     int top_y = pad + 34;
-    /* Right header action button */
     if (g_files_selected >= 0 && ry >= top_y + 4 && ry < top_y + 28 &&
         rx >= cw - pad - 114 && rx < cw - pad - 12) {
         const nyxfs_node_t *sel = nyxfs_get_node((size_t)g_files_selected);
+        if (sel && sel->type == NYXFS_DIR) {
+            a_copy(g_files_cwd, sel->path, sizeof(g_files_cwd));
+            g_files_selected = -1;
+            return;
+        }
         if (sel && sel->type == NYXFS_FILE) {
             if (is_elf_path(sel->path)) {
-                char cmd[80];
-                size_t p = 0; cmd[0] = '\0';
+                char cmd[128]; size_t p = 0; cmd[0] = '\0';
                 a_append(cmd, sizeof(cmd), &p, "exec ");
                 a_append(cmd, sizeof(cmd), &p, sel->path);
                 apps_run_in_term(cmd);
@@ -452,12 +490,17 @@ static void files_click(win_t *w, int rx, int ry, int button) {
 
     if (rx < pad || rx > pad + left_w || ry < top_y + 36) return;
     int target = (ry - (top_y + 36)) / 22;
-    int seen = 0;
-    for (int i = 0; i < NYXFS_MAX_NODES; i++) {
-        const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
-        if (!n || n->type == NYXFS_FREE) continue;
-        if (seen == target) { g_files_selected = i; g_files_msg[0] = '\0'; return; }
-        seen++;
+    if (target >= 0 && target < g_files_list_count) {
+        int nid = g_files_list[target];
+        const nyxfs_node_t *n = nyxfs_get_node((size_t)nid);
+        /* Clicking already-selected folder enters it cleanly */
+        if (nid == g_files_selected && n && n->type == NYXFS_DIR) {
+            a_copy(g_files_cwd, n->path, sizeof(g_files_cwd));
+            g_files_selected = -1;
+        } else {
+            g_files_selected = nid;
+        }
+        g_files_msg[0] = '\0';
     }
 }
 
@@ -501,6 +544,7 @@ static void monitor_draw(win_t *w, int cx, int cy, int cw, int ch) {
     int pad = 14;
 
     gfx_text(cx + pad, cy + pad + 4, "ACTIVE TASKS & ISOLATED CR3 MATRIX", OG_TEXT_MUTED, &g_font_ui_bold);
+    draw_btn(cx + cw - pad - 270, cy + pad - 2, 112, 26, "Test Prompt", 0);
     draw_btn(cx + cw - pad - 148, cy + pad - 2, 148, 26, "Run test-privacy", 1);
 
     int tbl_y = cy + pad + 32;
@@ -604,13 +648,19 @@ static void monitor_draw(win_t *w, int cx, int cy, int cw, int ch) {
 static void monitor_click(win_t *w, int rx, int ry, int button) {
     (void)button;
     int pad = 14, cw = w->w - 2;
-    if (rx >= cw - pad - 148 && rx < cw - pad && ry >= pad - 2 && ry < pad + 24) {
-        audit_clear();
-        fb_set_capture_hook(audit_capture_char);
-        shell_execute("test-privacy");
-        shell_execute("test-net-privacy");
-        fb_set_capture_hook(0);
-        return;
+    if (ry >= pad - 2 && ry < pad + 24) {
+        if (rx >= cw - pad - 270 && rx < cw - pad - 158) {
+            perm_trigger_demo();
+            return;
+        }
+        if (rx >= cw - pad - 148 && rx < cw - pad) {
+            audit_clear();
+            fb_set_capture_hook(audit_capture_char);
+            shell_execute("test-privacy");
+            shell_execute("test-net-privacy");
+            fb_set_capture_hook(0);
+            return;
+        }
     }
 
     /* Per-row Kill button */
@@ -711,6 +761,13 @@ static void web_fetch(int save_history) {
     http_response_t resp;
 
     web_normalize_url();
+    if (ghost_mode_enabled()) {
+        g_web_ok = 0;
+        ghost_record_drop();
+        a_copy(g_web_status, "Blocked by Ghost Mode (kill-switch active).", sizeof(g_web_status));
+        g_web_rendered[0] = '\0';
+        return;
+    }
     if (!net_is_up()) {
         g_web_ok = 0;
         a_copy(g_web_status, "Network offline (no E1000 link).", sizeof(g_web_status));
@@ -1396,8 +1453,8 @@ static void about_draw(win_t *w, int cx, int cy, int cw, int ch) {
     int pad = 22;
 
     gfx_text(cx + pad, cy + pad, "NYX", acc_glow, &g_font_display);
-    gfx_text(cx + pad + 66, cy + pad + 2, "CrixxLabs / nyx v3.2", OG_TEXT, &g_font_ui_bold);
-    gfx_text(cx + pad + 66, cy + pad + 18, "Boot Splash + Snapping + Settings Hub + 15 Apps", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text(cx + pad + 66, cy + pad + 2, "CrixxLabs / nyx v4.0", OG_TEXT, &g_font_ui_bold);
+    gfx_text(cx + pad + 66, cy + pad + 18, "Liquid Glass + Spotlight + NyxFS v2 + Crypto", OG_TEXT_MUTED, &g_font_ui);
     gfx_rect_alpha(cx + pad, cy + pad + 42, cw - pad * 2, 1, OG_BORDER_SUBTLE, 200);
 
     uint64_t k_kib = ((uint64_t)(__kernel_end - __kernel_start) + 1023) / 1024;
@@ -1714,53 +1771,77 @@ static void pkg_click(win_t *w, int rx, int ry, int button) {
 }
 
 /* ==========================================================================
- * APP 12: Nyx Vault (Offline Local Secret Notes - Keyed XOR Stream Cipher)
+ * APP 12: Nyx Vault (Authenticated NYXVLT01: PBKDF2 + ChaCha20 + HMAC-SHA256)
  * ========================================================================== */
 
-#define VAULT_MAX 512
-static char   g_vault_buf[VAULT_MAX] = "";
-static size_t g_vault_len = 0;
-static int    g_vault_unlocked = 0;
-static char   g_vault_pin[NYX_PIN_MAX] = "";
-static char   g_vault_msg[64] = "";
+#define VAULT_MAX      512
+#define VAULT_BLOB_MAX (NYX_VAULT_HDR_LEN + VAULT_MAX + CRYPTO_TAG_LEN)
 
-static void vault_xor(char *data, size_t len, const char *key) {
-    size_t kl = a_strlen(key);
-    if (kl == 0) { key = "nyx"; kl = 3; }
-    for (size_t i = 0; i < len; i++) {
-        uint8_t k = (uint8_t)key[i % kl];
-        data[i] = (char)((uint8_t)data[i] ^ (uint8_t)(k ^ (uint8_t)((i * 31u + 0x5Au) & 0xFF)));
-    }
+static char    g_vault_buf[VAULT_MAX] = "";
+static size_t  g_vault_len = 0;
+static int     g_vault_unlocked = 0;
+static char    g_vault_pin[NYX_PIN_MAX] = "";
+static uint8_t g_vault_blob[VAULT_BLOB_MAX];
+static char    g_vault_msg[72] = "";
+
+static void vault_lock(void) {
+    crypto_memzero(g_vault_buf, sizeof(g_vault_buf));
+    crypto_memzero(g_vault_pin, sizeof(g_vault_pin));
+    g_vault_len = 0;
+    g_vault_unlocked = 0;
+    a_copy(g_vault_msg, "Locked (keys zeroed)", sizeof(g_vault_msg));
 }
 
 static void vault_unlock(void) {
-    if (config_has_pin() && !config_verify_pin(g_vault_pin)) {
-        a_copy(g_vault_msg, "Wrong PIN!", sizeof(g_vault_msg));
-        g_vault_pin[0] = '\0';
+    size_t pl = a_strlen(g_vault_pin);
+    if (pl == 0 && config_has_pin()) {
+        a_copy(g_vault_msg, "Enter passphrase to unlock.", sizeof(g_vault_msg));
         return;
     }
-    const char *key = config_has_pin() ? config_get()->pin : "nyx-local";
-    int64_t n = nyxfs_read_raw("/etc/vault.dat", g_vault_buf, VAULT_MAX - 1);
+    const char *pass = (pl > 0) ? g_vault_pin : "nyx-default";
+    size_t pass_len = a_strlen(pass);
+
+    int64_t n = nyxfs_read_raw("/etc/vault.bin", g_vault_blob, sizeof(g_vault_blob));
     if (n > 0) {
-        g_vault_len = (size_t)n;
-        vault_xor(g_vault_buf, g_vault_len, key);
+        uint16_t cnt = 0;
+        size_t pt_len = 0;
+        int rc = vault_open((const uint8_t *)pass, pass_len,
+                            g_vault_blob, (size_t)n,
+                            &cnt, (uint8_t *)g_vault_buf, VAULT_MAX - 1, &pt_len);
+        if (rc == -2) {
+            crypto_memzero(g_vault_pin, sizeof(g_vault_pin));
+            crypto_memzero(g_vault_buf, sizeof(g_vault_buf));
+            a_copy(g_vault_msg, "Invalid passphrase (authentication failed)", sizeof(g_vault_msg));
+            return;
+        }
+        if (rc != 0) {
+            a_copy(g_vault_msg, "Corrupt vault envelope.", sizeof(g_vault_msg));
+            return;
+        }
+        g_vault_len = pt_len;
         g_vault_buf[g_vault_len] = '\0';
+        g_vault_unlocked = 1;
+        a_copy(g_vault_msg, "HMAC verified & unlocked (NYXVLT01)", sizeof(g_vault_msg));
     } else {
-        a_copy(g_vault_buf, "Offline Vault ready.\nType secrets here and click Save.", VAULT_MAX);
+        a_copy(g_vault_buf, "Authenticated Vault (NYXVLT01).\nType secrets and click Save.", VAULT_MAX);
         g_vault_len = a_strlen(g_vault_buf);
+        g_vault_unlocked = 1;
+        a_copy(g_vault_msg, "New vault ready (will seal with passphrase)", sizeof(g_vault_msg));
     }
-    g_vault_unlocked = 1;
-    a_copy(g_vault_msg, "Unlocked", sizeof(g_vault_msg));
 }
 
 static void vault_save(void) {
-    const char *key = config_has_pin() ? config_get()->pin : "nyx-local";
-    char enc[VAULT_MAX];
-    for (size_t i = 0; i < g_vault_len; i++) enc[i] = g_vault_buf[i];
-    vault_xor(enc, g_vault_len, key);
-    if (nyxfs_write("/etc/vault.dat", enc, g_vault_len) == 0) {
+    const char *pass = (g_vault_pin[0] != '\0') ? g_vault_pin : (config_has_pin() ? config_get()->pin : "nyx-default");
+    size_t blob_len = 0;
+    if (vault_seal((const uint8_t *)pass, a_strlen(pass), 1,
+                   (const uint8_t *)g_vault_buf, g_vault_len,
+                   g_vault_blob, sizeof(g_vault_blob), &blob_len) != 0) {
+        a_copy(g_vault_msg, "Vault seal failed.", sizeof(g_vault_msg));
+        return;
+    }
+    if (nyxfs_write("/etc/vault.bin", (const char *)g_vault_blob, blob_len) == 0) {
         if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
-        a_copy(g_vault_msg, "Encrypted & saved (/etc/vault.dat)", sizeof(g_vault_msg));
+        a_copy(g_vault_msg, "Sealed (ChaCha20+HMAC) -> /etc/vault.bin", sizeof(g_vault_msg));
     }
 }
 
@@ -1769,32 +1850,30 @@ static void vault_draw(win_t *w, int cx, int cy, int cw, int ch) {
     uint32_t acc_glow = og_accent_glow();
     int pad = 16;
 
-    gfx_text(cx + pad, cy + pad, "NYX VAULT (OFFLINE, ZERO NETWORK)", acc_glow, &g_font_ui_bold);
-    gfx_text(cx + pad, cy + pad + 18, "XOR stream cipher (full AES-GCM planned for v4.0).", OG_TEXT_DIM, &g_font_ui);
+    gfx_text(cx + pad, cy + pad, "NYX VAULT  (NYXVLT01 - AUTHENTICATED)", acc_glow, &g_font_ui_bold);
+    gfx_text_clipped(cx + pad, cy + pad + 18, cw - 32, crypto_entropy_source(), OG_TEXT_DIM, &g_font_mono);
 
     if (!g_vault_unlocked) {
-        gfx_rounded_rect(cx + pad, cy + pad + 56, cw - pad * 2, 136, 10, OG_SURFACE_DARK, 240);
-        gfx_rounded_outline(cx + pad, cy + pad + 56, cw - pad * 2, 136, 10, 0x24242E);
-        gfx_text(cx + pad + 20, cy + pad + 76,
-                 config_has_pin() ? "Enter your local PIN to unlock vault:" : "No PIN set - click Unlock to open vault:",
+        gfx_rounded_rect(cx + pad, cy + pad + 48, cw - pad * 2, 148, 10, OG_SURFACE_DARK, 240);
+        gfx_rounded_outline(cx + pad, cy + pad + 48, cw - pad * 2, 148, 10, 0x24242E);
+        gfx_text(cx + pad + 20, cy + pad + 68, "Enter vault passphrase (PBKDF2 2048 + HMAC-SHA256):",
                  OG_TEXT, &g_font_ui_bold);
-        if (config_has_pin()) {
-            char stars[NYX_PIN_MAX];
-            size_t pl = a_strlen(g_vault_pin);
-            for (size_t i = 0; i < pl; i++) stars[i] = '*';
-            stars[pl] = '\0';
-            gfx_rounded_rect(cx + pad + 20, cy + pad + 104, cw - pad * 2 - 40, 32, 7, OG_SURFACE_ELEVATED, 245);
-            gfx_rounded_outline(cx + pad + 20, cy + pad + 104, cw - pad * 2 - 40, 32, 7, og_accent());
-            gfx_text(cx + pad + 32, cy + pad + 112, stars, OG_TEXT, &g_font_mono);
-        }
-        draw_btn(cx + pad + 20, cy + pad + 148, 120, 28, "Unlock", 1);
-        if (g_vault_msg[0]) gfx_text(cx + pad + 156, cy + pad + 154, g_vault_msg, acc_glow, &g_font_ui_bold);
+        char stars[NYX_PIN_MAX];
+        size_t pl = a_strlen(g_vault_pin);
+        for (size_t i = 0; i < pl; i++) stars[i] = '*';
+        stars[pl] = '\0';
+        gfx_rounded_rect(cx + pad + 20, cy + pad + 96, cw - pad * 2 - 40, 32, 7, OG_SURFACE_ELEVATED, 245);
+        gfx_rounded_outline(cx + pad + 20, cy + pad + 96, cw - pad * 2 - 40, 32, 7, og_accent());
+        gfx_text(cx + pad + 32, cy + pad + 104, (pl > 0) ? stars : "Passphrase...",
+                 (pl > 0) ? OG_TEXT : OG_TEXT_DIM, &g_font_mono);
+        draw_btn(cx + pad + 20, cy + pad + 142, 120, 28, "Unlock", 1);
+        if (g_vault_msg[0]) gfx_text_clipped(cx + pad + 154, cy + pad + 148, cw - 200, g_vault_msg, acc_glow, &g_font_ui_bold);
         return;
     }
 
     draw_btn(cx + pad, cy + pad + 42, 86, 26, "Save", 1);
     draw_btn(cx + pad + 96, cy + pad + 42, 86, 26, "Lock", 0);
-    if (g_vault_msg[0]) gfx_text(cx + pad + 196, cy + pad + 48, g_vault_msg, OG_OK_GREEN, &g_font_ui);
+    if (g_vault_msg[0]) gfx_text_clipped(cx + pad + 194, cy + pad + 48, cw - 220, g_vault_msg, OG_OK_GREEN, &g_font_ui);
 
     int ed_y = cy + pad + 78, ed_h = ch - pad * 2 - 78;
     gfx_rounded_rect(cx + pad, ed_y, cw - pad * 2, ed_h, 8, OG_SURFACE_DARK, 240);
@@ -1815,16 +1894,12 @@ static void vault_click(win_t *w, int rx, int ry, int button) {
     (void)w; (void)button;
     int pad = 16;
     if (!g_vault_unlocked) {
-        if (rx >= pad + 20 && rx < pad + 140 && ry >= pad + 148 && ry < pad + 176) vault_unlock();
+        if (rx >= pad + 20 && rx < pad + 140 && ry >= pad + 142 && ry < pad + 170) vault_unlock();
         return;
     }
     if (ry >= pad + 42 && ry < pad + 68) {
         if (rx >= pad && rx < pad + 86) vault_save();
-        else if (rx >= pad + 96 && rx < pad + 182) {
-            g_vault_unlocked = 0;
-            g_vault_pin[0] = '\0';
-            a_copy(g_vault_msg, "Locked", sizeof(g_vault_msg));
-        }
+        else if (rx >= pad + 96 && rx < pad + 182) vault_lock();
     }
 }
 
@@ -1986,11 +2061,52 @@ static void backup_click(win_t *w, int rx, int ry, int button) {
  * Register all 15 native Obsidian Glass 2.5 apps
  * -------------------------------------------------------------------------- */
 
+void apps_open_settings_tab(int tab) {
+    if (tab >= 0 && tab < 7) g_set_tab = tab;
+    g_set_saved = 0;
+    wm_open_or_focus(6);
+}
+
+void apps_open_in_viewer(const char *path) {
+    if (!path) return;
+    for (int i = 0; i < NYXFS_MAX_NODES; i++) {
+        const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
+        if (n && n->type == NYXFS_FILE && a_streq(n->path, path)) {
+            g_view_idx = i;
+            break;
+        }
+    }
+    wm_open_or_focus(13);
+}
+
+void apps_menu_action(int win_id, int action) {
+    if (action == 0) { /* File -> New */
+        if (win_id == 4) pad_new_file();
+        else if (win_id == 0) term_clear();
+    } else if (action == 1) { /* File -> Save */
+        if (win_id == 4 && nyxfs_write(g_pad_path, g_pad_buf, g_pad_len) == 0) {
+            g_pad_saved = (ata_is_present() && !config_get()->live_mode && nyxfs_sync() == 0) ? 1 : 2;
+        } else if (win_id == 6) {
+            int rc = config_save(1);
+            g_set_saved = (rc == 1) ? 1 : 2;
+        } else if (win_id == 12 && g_vault_unlocked) {
+            vault_save();
+        }
+    } else if (action == 2) { /* Edit -> Clear */
+        if (win_id == 0) term_clear();
+        else if (win_id == 4) { g_pad_buf[0] = '\0'; g_pad_len = 0; }
+        else if (win_id == 10) {
+            for (int y = 0; y < DRAW_H; y++)
+                for (int x = 0; x < DRAW_W; x++) g_canvas[y][x] = 0;
+        }
+    }
+}
+
 void apps_create_all(void) {
     term_clear();
-    term_append_str("  Nyx OS v3.2 - Boot Splash + Snapping + Settings Hub + 15 Apps\n");
-    term_append_str("  Try: Alt+Left/Right snap | Click top-right pills for Control Center | Apps drawer\n");
-    term_append_str("  Keys: Alt+Tab, Ctrl+T Term, Ctrl+F Files, Ctrl+W Web, Ctrl+E Pad, Ctrl+Q Close\n\n");
+    term_append_str("  Nyx OS v4.0 - Liquid Glass + Spotlight (Ctrl+Space) + Ghost Mode + NyxFS v2\n");
+    term_append_str("  Try: pwd | cd /etc | ls | wc | tree / | ghost on | ls /etc | wc | cap-test\n");
+    term_append_str("  Keys: Ctrl+Space Spotlight | Alt+Left/Right Snap | Ctrl+T/F/W/E/Q\n\n");
 
     audit_clear();
 

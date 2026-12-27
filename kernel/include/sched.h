@@ -64,6 +64,8 @@ void task_sleep(uint64_t ticks);
 void task_yield(void);
 void task_exit(void);
 int  task_kill(int pid);
+void task_revoke_cap_all(uint64_t cap);
+int  task_grant_cap(int pid, uint64_t cap);
 void sched_on_tick(uint64_t current_tick);
 
 void sched_inc_current_counter(void);

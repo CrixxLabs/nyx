@@ -27,6 +27,7 @@ void fb_print_hex(uint64_t value);
 typedef void (*fb_capture_fn_t)(char c);
 
 void fb_set_capture_hook(fb_capture_fn_t fn);
+fb_capture_fn_t fb_get_capture_hook(void);
 const uint8_t *fb_get_glyph(char c);
 
 uint64_t fb_get_width(void);

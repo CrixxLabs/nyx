@@ -486,6 +486,30 @@ int task_kill(int pid) {
     return -1;
 }
 
+void task_revoke_cap_all(uint64_t cap) {
+    uint64_t flags = irq_save_disable();
+    for (size_t i = 0; i < MAX_TASKS; i++) {
+        if (g_tasks[i].state != TASK_UNUSED && !(g_tasks[i].caps & CAP_ADMIN)) {
+            g_tasks[i].caps &= ~cap;
+        }
+    }
+    irq_restore(flags);
+}
+
+int task_grant_cap(int pid, uint64_t cap) {
+    if (pid <= 0) return -1;
+    uint64_t flags = irq_save_disable();
+    for (size_t i = 0; i < MAX_TASKS; i++) {
+        if ((int)g_tasks[i].id == pid && g_tasks[i].state != TASK_UNUSED) {
+            g_tasks[i].caps |= (cap & ~CAP_ADMIN);
+            irq_restore(flags);
+            return 0;
+        }
+    }
+    irq_restore(flags);
+    return -1;
+}
+
 void sched_on_tick(uint64_t current_tick) {
     if (!g_sched_enabled) return;
 

@@ -1,4 +1,5 @@
 #include "caps.h"
+#include "privacy.h"
 #include "sched.h"
 #include "serial.h"
 #include "framebuffer.h"
@@ -67,7 +68,24 @@ int caps_check(const struct task *task, uint64_t required, const char *syscall_n
     if (!task) {
         return 0;
     }
+
+    /* Layer 2 Ghost Mode: unconditionally block CAP_NET syscalls while Ghost Mode is ON */
+    if ((required & CAP_NET) && ghost_mode_enabled()) {
+        serial_print("[DENY] ghost_mode=ON pid=");
+        serial_print_dec(task->id);
+        serial_print(" syscall=");
+        serial_print(syscall_name);
+        serial_print("\n");
+        perm_enqueue((int)task->id, task->name, CAP_NET, syscall_name, 1);
+        return 0;
+    }
+
     if ((task->caps & CAP_ADMIN) || ((task->caps & required) == required)) {
+        return 1;
+    }
+
+    /* One-shot grant granted previously via Permission Request modal */
+    if (perm_consume_once((int)task->id, required)) {
         return 1;
     }
 
@@ -99,6 +117,9 @@ int caps_check(const struct task *task, uint64_t required, const char *syscall_n
     fb_print(missing);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
     fb_print("\n");
+
+    /* Non-blocking enqueue for floating Permission Request modal (desktop mode only) */
+    perm_enqueue((int)task->id, task->name, required, syscall_name, 0);
 
     return 0;
 }

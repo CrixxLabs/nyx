@@ -20,6 +20,8 @@
 #include "user_prog.h"
 #include "wm.h"
 #include "config.h"
+#include "privacy.h"
+#include "pipe.h"
 
 extern uint8_t __kernel_start[];
 extern uint8_t __kernel_end[];
@@ -27,6 +29,10 @@ extern uint8_t __kernel_end[];
 static uint64_t g_fb_width  = 0;
 static uint64_t g_fb_height = 0;
 static uint16_t g_fb_bpp    = 0;
+
+/* Per-shell working directory & active pipeline output pipe */
+static char g_cwd[NYXFS_MAX_PATH] = "/home/user";
+static int  g_pipe_out_id = -1;
 
 /* --------------------------------------------------------------------------
  * Minimal freestanding string helpers
@@ -76,11 +82,19 @@ static size_t dec_len(uint64_t v) {
  * -------------------------------------------------------------------------- */
 
 static void out_str(const char *s) {
+    if (g_pipe_out_id >= 0) {
+        (void)pipe_write(g_pipe_out_id, s, str_len(s));
+        return;
+    }
     fb_print(s);
     serial_print(s);
 }
 
 static void out_color_str(uint32_t color, const char *s) {
+    if (g_pipe_out_id >= 0) {
+        (void)pipe_write(g_pipe_out_id, s, str_len(s));
+        return;
+    }
     fb_set_colors(color, NYX_COLOR_OBSIDIAN);
     fb_print(s);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
@@ -88,6 +102,16 @@ static void out_color_str(uint32_t color, const char *s) {
 }
 
 static void out_dec(uint64_t v) {
+    if (g_pipe_out_id >= 0) {
+        char buf[24]; int i = 0;
+        if (v == 0) buf[i++] = '0';
+        else while (v > 0 && i < 23) { buf[i++] = (char)('0' + (v % 10)); v /= 10; }
+        char out[24]; int k = 0;
+        while (i > 0) out[k++] = buf[--i];
+        out[k] = '\0';
+        (void)pipe_write(g_pipe_out_id, out, (size_t)k);
+        return;
+    }
     fb_print_dec(v);
     serial_print_dec(v);
 }
@@ -135,7 +159,11 @@ static void out_pad_dec(uint64_t v, size_t width) {
 static void cmd_help(void) {
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx Built-in Shell Commands:\n");
     out_str("    help               - List available commands\n");
-    out_str("    gui                - Launch Obsidian Glass 2.5 desktop (ESC returns)\n");
+    out_str("    gui                - Launch Liquid Glass desktop (ESC returns)\n");
+    out_str("    ghost on|off|stat  - 3-layer Ghost Mode network kill-switch\n");
+    out_str("    cap-test           - Trigger non-blocking Permission Request modal\n");
+    out_str("    pwd / cd / tree    - Navigate NyxFS v2 hierarchical dirs\n");
+    out_str("    wc / grep / head / tail / sort - Pipe filters (use cmd1 | cmd2)\n");
     out_str("    setup              - Launch guided Setup / OOBE wizard\n");
     out_str("    lock               - Lock desktop screen (requires local PIN)\n");
     out_str("    apps               - List bundled /bin/*.elf apps & capability masks\n");
@@ -243,7 +271,7 @@ static void cmd_clear(void) {
     fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
     fb_print("NYX");
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("  |  CrixxLabs/nyx  |  v3.2: Splash + Settings Hub + 15 Apps\n");
+    fb_print("  |  CrixxLabs/nyx  |  v4.0: Liquid Glass + Privacy\n");
 
     fb_set_cursor(0, 5);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
@@ -256,7 +284,7 @@ static void cmd_sysinfo(void) {
 
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx System Information:\n");
     out_str("    OS          : Nyx OS (CrixxLabs/nyx)\n");
-    out_str("    Version     : v3.2 (Splash + Snapping + Settings Hub + 15 Apps)\n");
+    out_str("    Version     : v4.0 (Liquid Glass + Spotlight + NyxFS v2 + Pipes)\n");
     out_str("    Arch        : x86_64 (SYSCALL/SYSRET + TSS + 4-level paging)\n");
     out_str("    Storage     : ");
     if (ata_is_present()) {
@@ -443,12 +471,19 @@ static void cmd_cat(const char *path) {
         return;
     }
 
+    char abs[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, path, abs, sizeof(abs)) != 0) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Invalid path.\n");
+        return;
+    }
+
     char buf[1024];
-    int64_t n = nyxfs_read(path, buf, sizeof(buf));
+    int64_t n = nyxfs_read(abs, buf, sizeof(buf));
     if (n < 0) {
         out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
         out_str(" File not found: ");
-        out_str(path);
+        out_str(abs);
         out_str("\n");
         return;
     }
@@ -468,32 +503,40 @@ static void cmd_write(const char *args) {
         return;
     }
 
-    char path[NYXFS_MAX_PATH];
+    char raw_path[NYXFS_MAX_PATH];
     size_t i = 0;
     while (args[i] != '\0' && args[i] != ' ' && i + 1 < NYXFS_MAX_PATH) {
-        path[i] = args[i];
+        raw_path[i] = args[i];
         i++;
     }
-    path[i] = '\0';
+    raw_path[i] = '\0';
+
+    char abs[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, raw_path, abs, sizeof(abs)) != 0) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Invalid path.\n");
+        return;
+    }
 
     const char *text = args + i;
     while (*text == ' ') {
         text++;
     }
 
-    if (nyxfs_write(path, text, str_len(text)) != 0) {
+    if (nyxfs_write(abs, text, str_len(text)) != 0) {
         out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
         out_str(" Failed to write: ");
-        out_str(path);
-        out_str(" (path must start with '/')\n");
+        out_str(abs);
+        out_str("\n");
         return;
     }
+    if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
 
     out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
     out_str(" Wrote ");
     out_dec(str_len(text));
     out_str(" bytes to ");
-    out_str(path);
+    out_str(abs);
     out_str("\n");
 }
 
@@ -505,16 +548,19 @@ static void cmd_touch(const char *path) {
         out_str("  Usage: touch <path>\n");
         return;
     }
-    if (nyxfs_create(path, NYXFS_FILE) != 0) {
+    char abs[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, path, abs, sizeof(abs)) != 0 ||
+        nyxfs_create(abs, NYXFS_FILE) != 0) {
         out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
         out_str(" Cannot create file: ");
         out_str(path);
         out_str("\n");
         return;
     }
+    if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
     out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
     out_str(" Created ");
-    out_str(path);
+    out_str(abs);
     out_str("\n");
 }
 
@@ -524,7 +570,9 @@ static void cmd_mkdir(const char *path) {
         out_str("  Usage: mkdir <path>\n");
         return;
     }
-    if (nyxfs_create(path, NYXFS_DIR) != 0) {
+    char abs[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, path, abs, sizeof(abs)) != 0 ||
+        nyxfs_mkdir(abs) != 0) {
         out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
         out_str(" Cannot create directory: ");
         out_str(path);
@@ -534,8 +582,109 @@ static void cmd_mkdir(const char *path) {
     if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
     out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
     out_str(" Created directory ");
-    out_str(path);
+    out_str(abs);
     out_str("\n");
+}
+
+static void cmd_pwd(void) {
+    out_str("  ");
+    out_str(g_cwd);
+    out_str("\n");
+}
+
+static void cmd_cd(const char *path) {
+    while (*path == ' ') path++;
+    if (*path == '\0') path = "/home/user";
+    char abs[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, path, abs, sizeof(abs)) != 0 || !nyxfs_is_dir(abs)) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Directory not found: ");
+        out_str(path);
+        out_str("\n");
+        return;
+    }
+    size_t i = 0;
+    while (abs[i] && i + 1 < sizeof(g_cwd)) { g_cwd[i] = abs[i]; i++; }
+    g_cwd[i] = '\0';
+}
+
+static void cmd_ls_dir(const char *arg) {
+    while (*arg == ' ') arg++;
+    char target[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, (*arg == '\0') ? g_cwd : arg, target, sizeof(target)) != 0 ||
+        !nyxfs_is_dir(target)) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Not a directory: ");
+        out_str(arg);
+        out_str("\n");
+        return;
+    }
+
+    int idxs[NYXFS_MAX_NODES];
+    int count = nyxfs_listdir(target, idxs, NYXFS_MAX_NODES);
+    out_color_str(NYX_COLOR_CRIMSON, "  TYPE  SIZE      NAME\n");
+    for (int i = 0; i < count; i++) {
+        const nyxfs_node_t *n = nyxfs_get_node((size_t)idxs[i]);
+        if (!n) continue;
+        const char *base = n->path;
+        for (const char *q = n->path; *q; q++) if (*q == '/') base = q + 1;
+        out_str("  ");
+        out_str((n->type == NYXFS_DIR) ? "DIR   " : "FILE  ");
+        out_dec(n->size);
+        out_str(" B      ");
+        out_str(base);
+        out_str("\n");
+    }
+}
+
+static void tree_walk(const char *dir, int depth) {
+    if (depth > 8) return;
+    int idxs[NYXFS_MAX_NODES];
+    int count = nyxfs_listdir(dir, idxs, NYXFS_MAX_NODES);
+    for (int i = 0; i < count; i++) {
+        const nyxfs_node_t *n = nyxfs_get_node((size_t)idxs[i]);
+        if (!n) continue;
+        for (int d = 0; d < depth; d++) out_str("  ");
+        const char *base = n->path;
+        for (const char *q = n->path; *q; q++) if (*q == '/') base = q + 1;
+        out_str(n->type == NYXFS_DIR ? "+- " : "-  ");
+        out_str(base);
+        out_str("\n");
+        if (n->type == NYXFS_DIR) tree_walk(n->path, depth + 1);
+    }
+}
+
+static void cmd_tree(const char *arg) {
+    while (*arg == ' ') arg++;
+    char target[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, (*arg == '\0') ? g_cwd : arg, target, sizeof(target)) != 0 ||
+        !nyxfs_is_dir(target)) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Not a directory.\n");
+        return;
+    }
+    out_str(target);
+    out_str("\n");
+    tree_walk(target, 1);
+}
+
+static void cmd_ghost(const char *arg) {
+    while (*arg == ' ') arg++;
+    if (str_eq(arg, "on")) {
+        ghost_mode_set(1);
+        out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
+        out_str(" Ghost Mode ENABLED (CAP_NET revoked, syscall & E1000 TX blocked)\n");
+    } else if (str_eq(arg, "off")) {
+        ghost_mode_set(0);
+        out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
+        out_str(" Ghost Mode DISABLED (revoked user CAP_NET stays cleared)\n");
+    } else {
+        out_str("  Ghost Mode : ");
+        out_str(ghost_mode_enabled() ? "ON" : "OFF");
+        out_str("  |  Dropped TX frames: ");
+        out_dec(ghost_dropped_packets());
+        out_str("\n");
+    }
 }
 
 static void cmd_disk_status(void) {
@@ -644,26 +793,44 @@ static void cmd_exec(const char *path) {
     wait_for_pid(pid);
 }
 
-static void cmd_rm(const char *path) {
-    while (*path == ' ') {
-        path++;
+static void cmd_rm(const char *args) {
+    while (*args == ' ') args++;
+    int rec = 0;
+    if (str_starts_with(args, "-r ")) {
+        rec = 1;
+        args += 3;
+        while (*args == ' ') args++;
     }
-    if (*path == '\0') {
-        out_str("  Usage: rm <path>\n");
+    if (*args == '\0') {
+        out_str("  Usage: rm [-r] <path>\n");
+        return;
+    }
+    char abs[NYXFS_MAX_PATH];
+    if (nyxfs_resolve_path(g_cwd, args, abs, sizeof(abs)) != 0) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Invalid path.\n");
         return;
     }
 
-    if (nyxfs_delete(path) != 0) {
+    int rc = nyxfs_rm(abs, rec);
+    if (rc == -2) {
         out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
-        out_str(" Not found: ");
-        out_str(path);
+        out_str(" Directory not empty (use rm -r): ");
+        out_str(abs);
         out_str("\n");
         return;
     }
-
+    if (rc != 0) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Not found: ");
+        out_str(abs);
+        out_str("\n");
+        return;
+    }
+    if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
     out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
     out_str(" Deleted ");
-    out_str(path);
+    out_str(abs);
     out_str("\n");
 }
 
@@ -1081,7 +1248,176 @@ void shell_init(uint64_t fb_width, uint64_t fb_height, uint16_t fb_bpp) {
     g_fb_bpp    = fb_bpp;
 }
 
+static int contains_sub(const char *hay, const char *needle, int ci) {
+    if (!needle || needle[0] == '\0') return 1;
+    for (size_t i = 0; hay[i] != '\0'; i++) {
+        size_t j = 0;
+        while (needle[j] != '\0' && hay[i + j] != '\0') {
+            char a = hay[i + j], b = needle[j];
+            if (ci) {
+                if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+                if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            }
+            if (a != b) break;
+            j++;
+        }
+        if (needle[j] == '\0') return 1;
+    }
+    return 0;
+}
+
+static void exec_filter(const char *cmd, const char *in_buf, size_t in_len) {
+    (void)in_len;
+    if (str_eq(cmd, "wc") || str_starts_with(cmd, "wc ")) {
+        uint64_t lines = 0, words = 0, bytes = 0;
+        int in_word = 0;
+        for (size_t i = 0; i < in_len; i++) {
+            char c = in_buf[i];
+            bytes++;
+            if (c == '\n') lines++;
+            if (c == ' ' || c == '\n' || c == '\t' || c == '\r') in_word = 0;
+            else if (!in_word) { in_word = 1; words++; }
+        }
+        out_str("  lines="); out_dec(lines);
+        out_str("  words="); out_dec(words);
+        out_str("  bytes="); out_dec(bytes);
+        out_str("\n");
+        return;
+    }
+    if (str_starts_with(cmd, "grep ") || str_starts_with(cmd, "find ")) {
+        const char *q = cmd + 5;
+        while (*q == ' ') q++;
+        int ci = 1;
+        if (str_starts_with(q, "-i ")) { ci = 1; q += 3; while (*q == ' ') q++; }
+        const char *p = in_buf;
+        while (*p) {
+            char line[160]; size_t li = 0;
+            while (*p && *p != '\n' && li + 1 < sizeof(line)) line[li++] = *p++;
+            line[li] = '\0';
+            if (*p == '\n') p++;
+            if (contains_sub(line, q, ci)) { out_str(line); out_str("\n"); }
+        }
+        return;
+    }
+    if (str_eq(cmd, "head") || str_starts_with(cmd, "head ")) {
+        uint32_t lim = 5;
+        if (str_starts_with(cmd, "head ")) { const char *a = cmd + 5; lim = parse_u32(&a); if (lim == 0) lim = 5; }
+        uint32_t seen = 0;
+        for (size_t i = 0; i < in_len && seen < lim; i++) {
+            char s[2] = { in_buf[i], '\0' };
+            out_str(s);
+            if (in_buf[i] == '\n') seen++;
+        }
+        return;
+    }
+    if (str_eq(cmd, "tail") || str_starts_with(cmd, "tail ")) {
+        uint32_t lim = 5;
+        if (str_starts_with(cmd, "tail ")) { const char *a = cmd + 5; lim = parse_u32(&a); if (lim == 0) lim = 5; }
+        size_t total = 0;
+        for (size_t i = 0; i < in_len; i++) if (in_buf[i] == '\n') total++;
+        size_t skip = (total > lim) ? (total - lim) : 0, seen = 0;
+        for (size_t i = 0; i < in_len; i++) {
+            if (seen >= skip) { char s[2] = { in_buf[i], '\0' }; out_str(s); }
+            if (in_buf[i] == '\n') seen++;
+        }
+        return;
+    }
+    if (str_eq(cmd, "sort")) {
+        char lines[48][96]; int n = 0;
+        const char *p = in_buf;
+        while (*p && n < 48) {
+            size_t li = 0;
+            while (*p && *p != '\n' && li + 1 < 96) lines[n][li++] = *p++;
+            lines[n][li] = '\0';
+            if (*p == '\n') p++;
+            if (li > 0) n++;
+        }
+        for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) {
+            size_t k = 0;
+            while (lines[i][k] && lines[j][k] && lines[i][k] == lines[j][k]) k++;
+            if ((uint8_t)lines[j][k] < (uint8_t)lines[i][k]) {
+                char tmp[96]; size_t m = 0;
+                while (lines[i][m]) { tmp[m] = lines[i][m]; m++; } tmp[m] = '\0';
+                m = 0; while (lines[j][m]) { lines[i][m] = lines[j][m]; m++; } lines[i][m] = '\0';
+                m = 0; while (tmp[m]) { lines[j][m] = tmp[m]; m++; } lines[j][m] = '\0';
+            }
+        }
+        for (int i = 0; i < n; i++) { out_str(lines[i]); out_str("\n"); }
+        return;
+    }
+    out_str(in_buf);
+}
+
+static void shell_exec_single(const char *line);
+
+static int is_filter_cmd(const char *c) {
+    return (str_eq(c, "wc") || str_starts_with(c, "wc ") ||
+            str_starts_with(c, "grep ") || str_starts_with(c, "find ") ||
+            str_eq(c, "head") || str_starts_with(c, "head ") ||
+            str_eq(c, "tail") || str_starts_with(c, "tail ") ||
+            str_eq(c, "sort"));
+}
+
+static void shell_exec_pipeline(const char *line) {
+    char stages[3][128];
+    int n = 0;
+    const char *p = line;
+    while (*p && n < 3) {
+        while (*p == ' ') p++;
+        size_t len = 0;
+        while (*p && *p != '|' && len + 1 < 128) stages[n][len++] = *p++;
+        while (len > 0 && stages[n][len - 1] == ' ') len--;
+        stages[n][len] = '\0';
+        if (len > 0) n++;
+        if (*p == '|') p++;
+    }
+    if (n <= 1) { shell_exec_single(stages[0]); return; }
+
+    /* Stage 0 -> real kernel ring-buffer pipe */
+    int prev_pipe = pipe_alloc();
+    if (prev_pipe < 0) { out_str("  [ERR] pipe pool exhausted.\n"); return; }
+    int saved_out = g_pipe_out_id;
+    g_pipe_out_id = prev_pipe;
+    shell_exec_single(stages[0]);
+    pipe_close_write(prev_pipe);
+    g_pipe_out_id = saved_out;
+
+    static char pipe_buf[PIPE_BUF_SIZE + 1];
+    for (int s = 1; s < n; s++) {
+        int64_t got = pipe_read(prev_pipe, pipe_buf, PIPE_BUF_SIZE);
+        pipe_free(prev_pipe);
+        if (got < 0) got = 0;
+        pipe_buf[got] = '\0';
+
+        int is_last = (s == n - 1);
+        int next_pipe = -1;
+        if (!is_last) {
+            next_pipe = pipe_alloc();
+            if (next_pipe < 0) { out_str("  [ERR] pipe pool exhausted.\n"); return; }
+            g_pipe_out_id = next_pipe;
+        }
+        if (is_filter_cmd(stages[s])) exec_filter(stages[s], pipe_buf, (size_t)got);
+        else shell_exec_single(stages[s]);
+
+        if (!is_last) {
+            pipe_close_write(next_pipe);
+            g_pipe_out_id = saved_out;
+            prev_pipe = next_pipe;
+        }
+    }
+}
+
 void shell_execute(const char *line) {
+    if (!line) return;
+    while (*line == ' ') line++;
+    if (*line == '\0') return;
+    for (size_t i = 0; line[i] != '\0'; i++) {
+        if (line[i] == '|') { shell_exec_pipeline(line); return; }
+    }
+    shell_exec_single(line);
+}
+
+static void shell_exec_single(const char *line) {
     if (!line) {
         return;
     }
@@ -1097,6 +1433,24 @@ void shell_execute(const char *line) {
         cmd_help();
     } else if (str_eq(line, "gui")) {
         wm_run();
+    } else if (str_eq(line, "pwd")) {
+        cmd_pwd();
+    } else if (str_eq(line, "cd")) {
+        cmd_cd("");
+    } else if (str_starts_with(line, "cd ")) {
+        cmd_cd(line + 3);
+    } else if (str_eq(line, "tree")) {
+        cmd_tree("");
+    } else if (str_starts_with(line, "tree ")) {
+        cmd_tree(line + 5);
+    } else if (str_eq(line, "ghost")) {
+        cmd_ghost("");
+    } else if (str_starts_with(line, "ghost ")) {
+        cmd_ghost(line + 6);
+    } else if (str_eq(line, "cap-test")) {
+        perm_trigger_demo();
+        out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
+        out_str(" Permission request enqueued (visible in desktop mode).\n");
     } else if (str_eq(line, "setup") || str_eq(line, "installer")) {
         wm_open_setup();
         wm_run();
@@ -1146,7 +1500,9 @@ void shell_execute(const char *line) {
     } else if (str_eq(line, "spawn-demo")) {
         cmd_spawn_demo();
     } else if (str_eq(line, "ls")) {
-        nyxfs_list();
+        cmd_ls_dir("");
+    } else if (str_starts_with(line, "ls ")) {
+        cmd_ls_dir(line + 3);
     } else if (str_eq(line, "cat")) {
         cmd_cat("");
     } else if (str_starts_with(line, "cat ")) {
