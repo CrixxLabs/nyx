@@ -466,18 +466,20 @@ int nyxfs_init(void) {
     }
 
     static const char nyx_conf[] =
-        "# Nyx OS Default Privacy Policy\n"
+        "# Nyx OS v3.1 Privacy & Desktop Policy\n"
         "telemetry=disabled\n"
         "ambient_authority=false\n"
+        "privacy_profile=strict\n"
         "default_caps=CAP_NONE\n"
         "ui_theme=crimson\n"
+        "wallpaper=glow\n"
         "sound=enabled\n";
 
     static const char motd[] =
-        "Welcome to Nyx OS (CrixxLabs/nyx) - privacy by capability.\n";
+        "Welcome to Nyx OS v3.1 (CrixxLabs/nyx) - privacy by capability.\n";
 
     static const char readme[] =
-        "NyxFS persists to ATA disk (run 'sync'). Try: exec /bin/hello.elf\n";
+        "NyxFS persists to ATA disk (run 'sync'). Live ISO uses RAM disk.\nTry: exec /bin/hello.elf\n";
 
     int ok = 1;
     if (ata_is_present() && nyxfs_load_from_disk() == 0) {

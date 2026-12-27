@@ -19,6 +19,7 @@
 #include "elf.h"
 #include "user_prog.h"
 #include "wm.h"
+#include "config.h"
 
 extern uint8_t __kernel_start[];
 extern uint8_t __kernel_end[];
@@ -134,7 +135,11 @@ static void out_pad_dec(uint64_t v, size_t width) {
 static void cmd_help(void) {
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx Built-in Shell Commands:\n");
     out_str("    help               - List available commands\n");
-    out_str("    gui                - Launch Obsidian Glass desktop (ESC returns)\n");
+    out_str("    gui                - Launch Obsidian Glass 2.5 desktop (ESC returns)\n");
+    out_str("    setup              - Launch guided Setup / OOBE wizard\n");
+    out_str("    lock               - Lock desktop screen (requires local PIN)\n");
+    out_str("    apps               - List bundled /bin/*.elf apps & capability masks\n");
+    out_str("    disk-status        - Show Persistent ATA vs Live Ramdisk status\n");
     out_str("    mem                - Show PMM RAM and kernel heap usage\n");
     out_str("    uptime             - Show elapsed time since boot (100 Hz PIT)\n");
     out_str("    clear              - Clear screen and redraw compact NYX header\n");
@@ -148,6 +153,7 @@ static void cmd_help(void) {
     out_str("    caps               - Show capability bitmasks for all active tasks\n");
     out_str("    spawn-demo         - Spawn bg-heartbeat and bg-counter workers\n");
     out_str("    ls                 - List files and directories in NyxFS\n");
+    out_str("    mkdir <path>       - Create a directory in NyxFS\n");
     out_str("    cat <path>         - Print contents of a NyxFS file\n");
     out_str("    touch <path>       - Create an empty file in NyxFS\n");
     out_str("    write <path> <txt> - Create or overwrite a NyxFS file\n");
@@ -237,7 +243,7 @@ static void cmd_clear(void) {
     fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
     fb_print("NYX");
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("  |  CrixxLabs/nyx  |  v3.0: CR3 + libnyx + Obsidian 2.0\n");
+    fb_print("  |  CrixxLabs/nyx  |  v3.1: Live ISO + OOBE + Obsidian 2.5\n");
 
     fb_set_cursor(0, 5);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
@@ -250,7 +256,7 @@ static void cmd_sysinfo(void) {
 
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx System Information:\n");
     out_str("    OS          : Nyx OS (CrixxLabs/nyx)\n");
-    out_str("    Version     : v3.0 (Isolated CR3 + libnyx + Obsidian Glass 2.0)\n");
+    out_str("    Version     : v3.1 (Live ISO + OOBE + Obsidian Glass 2.5)\n");
     out_str("    Arch        : x86_64 (SYSCALL/SYSRET + TSS + 4-level paging)\n");
     out_str("    Storage     : ");
     if (ata_is_present()) {
@@ -510,6 +516,60 @@ static void cmd_touch(const char *path) {
     out_str(" Created ");
     out_str(path);
     out_str("\n");
+}
+
+static void cmd_mkdir(const char *path) {
+    while (*path == ' ') path++;
+    if (*path == '\0') {
+        out_str("  Usage: mkdir <path>\n");
+        return;
+    }
+    if (nyxfs_create(path, NYXFS_DIR) != 0) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [ERR]");
+        out_str(" Cannot create directory: ");
+        out_str(path);
+        out_str("\n");
+        return;
+    }
+    if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
+    out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
+    out_str(" Created directory ");
+    out_str(path);
+    out_str("\n");
+}
+
+static void cmd_disk_status(void) {
+    if (ata_is_present()) {
+        out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
+        out_str(" Persistent ATA (NYXFS001): ");
+        out_str(ata_get_model());
+        out_str(" (");
+        out_dec((uint64_t)ata_get_sector_count() / 2048);
+        out_str(" MiB) | live_mode=");
+        out_str(config_get()->live_mode ? "yes" : "no");
+        out_str("\n");
+    } else {
+        out_color_str(NYX_COLOR_CRIMSON, "  [OK]");
+        out_str(" Live Ramdisk mode (no ATA disk attached - changes stay in RAM)\n");
+    }
+    out_str("    Setup done : ");
+    out_str(config_is_setup_done() ? "yes (/etc/nyx.setup_done)\n" : "no (OOBE armed)\n");
+    out_str("    User       : ");
+    out_str(config_get()->username);
+    out_str("  |  Policy: ");
+    out_str(config_profile_name(config_get()->profile));
+    out_str("  |  Telemetry: disabled (locked)\n");
+}
+
+static void cmd_apps(void) {
+    out_color_str(NYX_COLOR_CRIMSON, "  APP                 CAPS          DESCRIPTION\n");
+    out_str("  /bin/hello.elf      CON|CLK|FSR   PID, caps, ticks, /etc/motd\n");
+    out_str("  /bin/sysstat.elf    CON|CLK|FSR   Ring 3 isolated CR3 & uptime\n");
+    out_str("  /bin/nyxcat.elf     CON|CLK|FSR   Read /etc/nyx.conf via CAP_FS_READ\n");
+    out_str("  Nyx Web (Ctrl+W)    CAP_NET       HTTP/1.0 + DNS minimalist browser\n");
+    out_str("  Nyx Pad (Ctrl+E)    CAP_FS_RW     Persistent text/code editor\n");
+    out_str("  Nyx Calc / Draw     CAP_NONE      Offline calculator & sketch pad\n");
+    out_str("  Nyx Monitor / Clock CAP_CLOCK     Live telemetry, stopwatch, timer\n");
 }
 
 static void cmd_sync(void) {
@@ -1037,6 +1097,24 @@ void shell_execute(const char *line) {
         cmd_help();
     } else if (str_eq(line, "gui")) {
         wm_run();
+    } else if (str_eq(line, "setup") || str_eq(line, "installer")) {
+        wm_open_setup();
+        wm_run();
+    } else if (str_eq(line, "lock")) {
+        if (config_has_pin()) {
+            wm_lock_screen();
+            wm_run();
+        } else {
+            out_str("  No local PIN set. Configure one in 'setup' wizard first.\n");
+        }
+    } else if (str_eq(line, "disk-status")) {
+        cmd_disk_status();
+    } else if (str_eq(line, "apps")) {
+        cmd_apps();
+    } else if (str_eq(line, "mkdir")) {
+        cmd_mkdir("");
+    } else if (str_starts_with(line, "mkdir ")) {
+        cmd_mkdir(line + 6);
     } else if (str_eq(line, "mem")) {
         cmd_mem();
     } else if (str_eq(line, "uptime")) {

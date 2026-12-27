@@ -14,21 +14,47 @@ static uint8_t g_r_shift = 16;
 static uint8_t g_g_shift = 8;
 static uint8_t g_b_shift = 0;
 
-static og_theme_t g_theme       = THEME_CRIMSON;
-static uint32_t   g_accent      = OG_CRIMSON;
-static uint32_t   g_accent_glow = OG_CRIMSON_GLOW;
-static uint32_t   g_accent_soft = OG_CRIMSON_SOFT;
+static og_theme_t     g_theme       = THEME_CRIMSON;
+static og_wallpaper_t g_wallpaper   = WP_OBSIDIAN_GLOW;
+static uint32_t       g_accent      = OG_CRIMSON;
+static uint32_t       g_accent_glow = OG_CRIMSON_GLOW;
+static uint32_t       g_accent_soft = OG_CRIMSON_SOFT;
 
-uint32_t og_accent(void)      { return g_accent; }
-uint32_t og_accent_glow(void) { return g_accent_glow; }
-uint32_t og_accent_soft(void) { return g_accent_soft; }
-og_theme_t gfx_get_theme(void) { return g_theme; }
+/* Cursor backing store for ultra-smooth zero-flicker cursor-only moves */
+static int      g_cur_saved = 0;
+static int      g_cur_x     = 0;
+static int      g_cur_y     = 0;
+static uint32_t g_cur_bg[12 * 16];
+
+uint32_t og_accent(void)          { return g_accent; }
+uint32_t og_accent_glow(void)     { return g_accent_glow; }
+uint32_t og_accent_soft(void)     { return g_accent_soft; }
+og_theme_t gfx_get_theme(void)    { return g_theme; }
+og_wallpaper_t gfx_get_wallpaper(void) { return g_wallpaper; }
 
 const char *gfx_theme_name(og_theme_t theme) {
     switch (theme) {
         case THEME_CYAN:    return "cyan";
         case THEME_EMERALD: return "emerald";
         default:            return "crimson";
+    }
+}
+
+const char *gfx_wallpaper_name(og_wallpaper_t wp) {
+    switch (wp) {
+        case WP_MIDNIGHT_AURORA: return "aurora";
+        case WP_CYBER_GRID:      return "grid";
+        case WP_DEEP_CARBON:     return "carbon";
+        default:                 return "glow";
+    }
+}
+
+const char *gfx_wallpaper_label(og_wallpaper_t wp) {
+    switch (wp) {
+        case WP_MIDNIGHT_AURORA: return "Midnight Aurora";
+        case WP_CYBER_GRID:      return "Cyber Grid";
+        case WP_DEEP_CARBON:     return "Deep Carbon";
+        default:                 return "Obsidian Glow";
     }
 }
 
@@ -84,13 +110,7 @@ static uint32_t glow_weight(int64_t dist2, int64_t radius2) {
     return (t * t) >> 10; /* Smooth quadratic curve (0..1024) */
 }
 
-static void build_wallpaper(void) {
-    /* Atmospheric Obsidian-to-Crimson ambient mesh gradient:
-     *   Base:  #07070A
-     *   Lobe1: soft crimson (#4A0C19) radiating from lower-left
-     *   Lobe2: deep crimson (#380812) radiating from upper-right
-     *   Lobe3: cool slate (#141A2A) mid-center depth glow
-     *   Subtle fine dot matrix (40px spacing) */
+static void build_wallpaper_glow(void) {
     int c1x = g_width / 6;
     int c1y = g_height - g_height / 6;
     int64_t r1 = 640LL * 640LL;
@@ -103,18 +123,15 @@ static void build_wallpaper(void) {
     int c3y = g_height / 2 - 40;
     int64_t r3 = 720LL * 720LL;
 
-    uint32_t base_r = 0x07;
-    uint32_t base_g = 0x07;
-    uint32_t base_b = 0x0A;
-
-    uint32_t glow_r1 = 68u, glow_g1 = 8u,  glow_b1 = 22u;
-    uint32_t glow_r2 = 52u, glow_g2 = 6u,  glow_b2 = 16u;
+    uint32_t base_r = 0x07, base_g = 0x07, base_b = 0x0A;
+    uint32_t glow_r1 = 74u, glow_g1 = 8u,  glow_b1 = 24u;
+    uint32_t glow_r2 = 56u, glow_g2 = 6u,  glow_b2 = 18u;
     if (g_theme == THEME_CYAN) {
-        glow_r1 = 12u; glow_g1 = 44u; glow_b1 = 68u;
-        glow_r2 = 10u; glow_g2 = 34u; glow_b2 = 54u;
+        glow_r1 = 12u; glow_g1 = 48u; glow_b1 = 74u;
+        glow_r2 = 10u; glow_g2 = 36u; glow_b2 = 58u;
     } else if (g_theme == THEME_EMERALD) {
-        glow_r1 = 10u; glow_g1 = 52u; glow_b1 = 38u;
-        glow_r2 = 8u;  glow_g2 = 38u; glow_b2 = 28u;
+        glow_r1 = 10u; glow_g1 = 56u; glow_b1 = 40u;
+        glow_r2 = 8u;  glow_g2 = 40u; glow_b2 = 30u;
     }
 
     for (int y = 0; y < g_height; y++) {
@@ -122,8 +139,6 @@ static void build_wallpaper(void) {
         int64_t dy1 = (int64_t)(y - c1y);
         int64_t dy2 = (int64_t)(y - c2y);
         int64_t dy3 = (int64_t)(y - c3y);
-
-        /* Subtle vertical vignette gradient */
         uint32_t vig = (uint32_t)((y * 4) / g_height);
 
         for (int x = 0; x < g_width; x++) {
@@ -139,16 +154,110 @@ static void build_wallpaper(void) {
             uint32_t g = base_g + vig + ((w1 * glow_g1) >> 10) + ((w2 * glow_g2) >> 10) + ((w3 * 19u) >> 10);
             uint32_t b = base_b + vig + ((w1 * glow_b1) >> 10) + ((w2 * glow_b2) >> 10) + ((w3 * 36u) >> 10);
 
-            /* Ultra-subtle deterministic micro-dither to prevent 8-bit gradient banding */
             uint32_t dither = (uint32_t)(((x * 37 + y * 17) & 3) == 0);
             r += dither;
             b += dither;
 
-            /* Subtle Nothing-OS architectural dot grid every 40 px */
             if (((x % 40) == 20) && ((y % 40) == 20)) {
-                r += 14;
-                g += 14;
-                b += 18;
+                r += 14; g += 14; b += 18;
+            }
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+            row[x] = (r << g_r_shift) | (g << g_g_shift) | (b << g_b_shift);
+        }
+    }
+}
+
+static void build_wallpaper_aurora(void) {
+    int c1x = g_width / 4;
+    int c1y = g_height / 3;
+    int64_t r1 = 680LL * 680LL;
+
+    int c2x = g_width * 3 / 4;
+    int c2y = g_height * 2 / 3;
+    int64_t r2 = 700LL * 700LL;
+
+    int c3x = g_width / 2;
+    int c3y = g_height / 5;
+    int64_t r3 = 600LL * 600LL;
+
+    uint32_t ar = (g_accent >> 16) & 0xFF;
+    uint32_t ag = (g_accent >> 8) & 0xFF;
+    uint32_t ab = g_accent & 0xFF;
+
+    for (int y = 0; y < g_height; y++) {
+        uint32_t *row = g_wallpaper_buf + (uint64_t)y * (uint64_t)g_width;
+        int64_t dy1 = (int64_t)(y - c1y);
+        int64_t dy2 = (int64_t)(y - c2y);
+        int64_t dy3 = (int64_t)(y - c3y);
+
+        for (int x = 0; x < g_width; x++) {
+            int wave = ((x * 5) / 16 + (y / 4));
+            int64_t dx1 = (int64_t)(x - c1x);
+            int64_t dx2 = (int64_t)(x - c2x);
+            int64_t dx3 = (int64_t)(x - c3x);
+
+            uint32_t w1 = glow_weight(dx1 * dx1 + dy1 * dy1, r1);
+            uint32_t w2 = glow_weight(dx2 * dx2 + dy2 * dy2, r2);
+            uint32_t w3 = glow_weight(dx3 * dx3 + dy3 * dy3, r3);
+
+            /* Subtle sweeping ribbon intensity using pure integer triangle wave */
+            uint32_t band = (uint32_t)((wave & 255) < 128 ? (wave & 127) : (127 - (wave & 127)));
+            uint32_t r = 5 + ((w1 * 18u) >> 10) + ((w2 * ar) >> 12) + ((w3 * 36u) >> 10) + (band >> 5);
+            uint32_t g = 7 + ((w1 * 56u) >> 10) + ((w2 * ag) >> 12) + ((w3 * 16u) >> 10) + (band >> 5);
+            uint32_t b = 12 + ((w1 * 78u) >> 10) + ((w2 * ab) >> 12) + ((w3 * 64u) >> 10) + (band >> 4);
+
+            uint32_t dither = (uint32_t)(((x * 29 + y * 13) & 3) == 0);
+            r += dither; g += dither; b += dither;
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+            row[x] = (r << g_r_shift) | (g << g_g_shift) | (b << g_b_shift);
+        }
+    }
+}
+
+static void build_wallpaper_grid(void) {
+    uint32_t ar = (g_accent >> 16) & 0xFF;
+    uint32_t ag = (g_accent >> 8) & 0xFF;
+    uint32_t ab = g_accent & 0xFF;
+    int horizon = g_height * 46 / 100;
+    int cx = g_width / 2;
+
+    for (int y = 0; y < g_height; y++) {
+        uint32_t *row = g_wallpaper_buf + (uint64_t)y * (uint64_t)g_width;
+        int dist_h = (y >= horizon) ? (y - horizon) : (horizon - y);
+        uint32_t hglow = (dist_h < 180) ? (uint32_t)(((180 - dist_h) * (180 - dist_h)) / 620) : 0;
+
+        for (int x = 0; x < g_width; x++) {
+            uint32_t r = 6 + ((hglow * ar) >> 9);
+            uint32_t g = 7 + ((hglow * ag) >> 9);
+            uint32_t b = 11 + ((hglow * ab) >> 9);
+
+            if (y == horizon) {
+                r += ar / 2;
+                g += ag / 2;
+                b += ab / 2;
+            } else if (y > horizon) {
+                int dy = y - horizon;
+                /* Perspective horizontal rows */
+                int hmod = (12000 / (dy + 12)) & 31;
+                /* Perspective radial rays */
+                int dx = x - cx;
+                int proj = (dx * 160) / (dy + 22);
+                int vmod = (proj < 0 ? -proj : proj) % 64;
+                if (hmod < 2 || vmod < 2) {
+                    uint32_t strength = (uint32_t)(dy * 120 / (g_height - horizon + 1) + 20);
+                    r += (ar * strength) >> 9;
+                    g += (ag * strength) >> 9;
+                    b += (ab * strength) >> 9;
+                }
+            } else {
+                /* Minimal crisp star dots in upper sky */
+                if ((((x * 73 + y * 191) ^ (x * y)) & 2047) == 0) {
+                    r += 90; g += 90; b += 105;
+                }
             }
 
             if (r > 255) r = 255;
@@ -157,13 +266,54 @@ static void build_wallpaper(void) {
             row[x] = (r << g_r_shift) | (g << g_g_shift) | (b << g_b_shift);
         }
     }
+}
 
-    /* Subtle diagonal crimson light hairline accent across lower-right corner */
-    for (int i = 0; i < 220; i++) {
-        int px = g_width - 280 + i;
-        int py = g_height - 1;
-        (void)py;
-        (void)px;
+static void build_wallpaper_carbon(void) {
+    uint32_t ar = (g_accent >> 16) & 0xFF;
+    uint32_t ag = (g_accent >> 8) & 0xFF;
+    uint32_t ab = g_accent & 0xFF;
+    int64_t maxd = (int64_t)(g_width / 2) * (g_width / 2) + (int64_t)(g_height / 2) * (g_height / 2);
+
+    for (int y = 0; y < g_height; y++) {
+        uint32_t *row = g_wallpaper_buf + (uint64_t)y * (uint64_t)g_width;
+        int64_t dy = (int64_t)(y - g_height / 2);
+        for (int x = 0; x < g_width; x++) {
+            int64_t dx = (int64_t)(x - g_width / 2);
+            uint32_t vig = glow_weight(dx * dx + dy * dy, maxd);
+            /* Subtle brushed carbon weave pattern */
+            int weave = ((x + y) & 3) == 0 ? 3 : (((x - y) & 3) == 0 ? 1 : 0);
+            uint32_t r = 10 + (vig >> 7) + (uint32_t)weave;
+            uint32_t g = 10 + (vig >> 7) + (uint32_t)weave;
+            uint32_t b = 13 + (vig >> 6) + (uint32_t)weave;
+            if (y > g_height - 90 && x > g_width - 280) {
+                uint32_t t = (uint32_t)(((y - (g_height - 90)) * (x - (g_width - 280))) >> 10);
+                r += (ar * t) >> 9;
+                g += (ag * t) >> 9;
+                b += (ab * t) >> 9;
+            }
+            if (r > 255) r = 255;
+            if (g > 255) g = 255;
+            if (b > 255) b = 255;
+            row[x] = (r << g_r_shift) | (g << g_g_shift) | (b << g_b_shift);
+        }
+    }
+}
+
+static void build_wallpaper(void) {
+    if (!g_wallpaper_buf) return;
+    switch (g_wallpaper) {
+        case WP_MIDNIGHT_AURORA: build_wallpaper_aurora(); break;
+        case WP_CYBER_GRID:      build_wallpaper_grid();   break;
+        case WP_DEEP_CARBON:     build_wallpaper_carbon(); break;
+        default:                 build_wallpaper_glow();   break;
+    }
+}
+
+void gfx_set_wallpaper(og_wallpaper_t wp) {
+    if (wp < WP_OBSIDIAN_GLOW || wp > WP_DEEP_CARBON) wp = WP_OBSIDIAN_GLOW;
+    g_wallpaper = wp;
+    if (g_wallpaper_buf) {
+        build_wallpaper();
     }
 }
 
@@ -258,6 +408,69 @@ void gfx_present(void) {
                           (uint64_t)g_width);
         }
     }
+}
+
+void gfx_present_rect(int x, int y, int w, int h) {
+    if (!g_fb || !g_backbuf || w <= 0 || h <= 0) {
+        return;
+    }
+    int x0 = (x < 0) ? 0 : x;
+    int y0 = (y < 0) ? 0 : y;
+    int x1 = (x + w > g_width) ? g_width : (x + w);
+    int y1 = (y + h > g_height) ? g_height : (y + h);
+    int rw = x1 - x0;
+    if (rw <= 0 || y1 <= y0) return;
+
+    uint64_t vram_stride = g_fb->pitch / 4;
+    uint32_t *vram = (uint32_t *)g_fb->address;
+    for (int py = y0; py < y1; py++) {
+        uint32_t *src = g_backbuf + (uint64_t)py * (uint64_t)g_width + (uint64_t)x0;
+        uint32_t *dst = vram + (uint64_t)py * vram_stride + (uint64_t)x0;
+        for (int px = 0; px < rw; px++) {
+            dst[px] = src[px];
+        }
+    }
+}
+
+void gfx_cursor_invalidate(void) {
+    g_cur_saved = 0;
+}
+
+void gfx_cursor_restore_cached(int present_vram) {
+    if (!g_cur_saved || !g_backbuf) return;
+    for (int row = 0; row < 16; row++) {
+        int py = g_cur_y + row;
+        if (py < 0 || py >= g_height) continue;
+        uint32_t *dst = g_backbuf + (uint64_t)py * (uint64_t)g_width;
+        for (int col = 0; col < 12; col++) {
+            int px = g_cur_x + col;
+            if (px < 0 || px >= g_width) continue;
+            dst[px] = g_cur_bg[row * 12 + col];
+        }
+    }
+    if (present_vram) {
+        gfx_present_rect(g_cur_x, g_cur_y, 12, 16);
+    }
+    g_cur_saved = 0;
+}
+
+void gfx_cursor_draw_cached(int x, int y) {
+    if (!g_backbuf) return;
+    g_cur_x = x;
+    g_cur_y = y;
+    for (int row = 0; row < 16; row++) {
+        int py = y + row;
+        for (int col = 0; col < 12; col++) {
+            int px = x + col;
+            if (py >= 0 && py < g_height && px >= 0 && px < g_width) {
+                g_cur_bg[row * 12 + col] = g_backbuf[(uint64_t)py * (uint64_t)g_width + (uint64_t)px];
+            } else {
+                g_cur_bg[row * 12 + col] = 0;
+            }
+        }
+    }
+    g_cur_saved = 1;
+    gfx_draw_cursor(x, y);
 }
 
 void gfx_pixel(int x, int y, uint32_t rgb) {

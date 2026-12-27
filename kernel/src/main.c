@@ -18,6 +18,7 @@
 #include "net.h"
 #include "audio.h"
 #include "hw_probe.h"
+#include "config.h"
 #include "elf.h"
 #include "compositor.h"
 #include "keyboard.h"
@@ -54,6 +55,12 @@ static volatile struct limine_memmap_request memmap_request = {
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_hhdm_request hhdm_request = {
     .id = LIMINE_HHDM_REQUEST,
+    .revision = 0
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_cmdline_request cmdline_request = {
+    .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST,
     .revision = 0
 };
 
@@ -187,7 +194,7 @@ void kmain(void) {
 
     /* 2. Initialize COM1 serial port for instant QEMU debug output */
     serial_init();
-    serial_print("\n=== NYX OS (CrixxLabs/nyx) v3.0 - Isolated CR3 + libnyx + Obsidian 2.0 ===\n");
+    serial_print("\n=== NYX OS (CrixxLabs/nyx) v3.1 - Live ISO + OOBE + Obsidian 2.5 ===\n");
 
     /* 3. Verify required Limine responses */
     if (!framebuffer_request.response ||
@@ -225,7 +232,7 @@ void kmain(void) {
 
     fb_set_cursor(2, 8);
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("CrixxLabs/nyx  |  v3.0  |  CR3 Isolation + libnyx\n");
+    fb_print("CrixxLabs/nyx  |  v3.1  |  Live ISO + OOBE + Glass 2.5\n");
 
     /* 6. Framebuffer & serial readiness */
     fb_set_cursor(0, 12);
@@ -338,7 +345,7 @@ void kmain(void) {
         fb_print_dec(nyxfs_get_restored_count());
         fb_print(" nodes) + /bin/*.elf\n");
     } else {
-        print_ok("NyxFS seeded (defaults + /bin/*.elf)");
+        print_ok("NyxFS live ramdisk active (defaults + /bin/*.elf, no ATA disk)");
     }
 
     (void)pci_init();
@@ -380,26 +387,19 @@ void kmain(void) {
     serial_print_dec((uint64_t)hw->pci_audio_count);
     serial_print("\n");
 
-    /* Load saved theme & audio preferences from /etc/nyx.conf if present */
-    {
-        char cfg[256];
-        if (nyxfs_read("/etc/nyx.conf", cfg, sizeof(cfg)) > 0) {
-            for (size_t i = 0; cfg[i] != '\0'; i++) {
-                if (cfg[i] == 'u' && cfg[i + 1] == 'i' && cfg[i + 2] == '_' &&
-                    cfg[i + 3] == 't' && cfg[i + 4] == 'h' && cfg[i + 5] == 'e' &&
-                    cfg[i + 6] == 'm' && cfg[i + 7] == 'e' && cfg[i + 8] == '=') {
-                    if (cfg[i + 9] == 'c' && cfg[i + 10] == 'y') gfx_set_theme(THEME_CYAN);
-                    else if (cfg[i + 9] == 'e' && cfg[i + 10] == 'm') gfx_set_theme(THEME_EMERALD);
-                    else gfx_set_theme(THEME_CRIMSON);
-                }
-                if (cfg[i] == 's' && cfg[i + 1] == 'o' && cfg[i + 2] == 'u' &&
-                    cfg[i + 3] == 'n' && cfg[i + 4] == 'd' && cfg[i + 5] == '=') {
-                    if (cfg[i + 6] == 'd') audio_set_enabled(0);
-                    else audio_set_enabled(1);
-                }
-            }
-        }
-    }
+    /* Load saved config, theme, wallpaper, privacy profile, audio & setup marker */
+    config_load();
+    serial_print("[OK] Config loaded: user=");
+    serial_print(config_get()->username);
+    serial_print(" profile=");
+    serial_print(config_profile_name(config_get()->profile));
+    serial_print(" theme=");
+    serial_print(gfx_theme_name(gfx_get_theme()));
+    serial_print(" wp=");
+    serial_print(gfx_wallpaper_name(gfx_get_wallpaper()));
+    serial_print(" setup_done=");
+    serial_print(config_is_setup_done() ? "yes" : "no");
+    serial_print(" telemetry=disabled\n");
 
     keyboard_init();
     print_ok("PS/2 Keyboard online (IRQ1, Scancode Set 1)");
@@ -408,7 +408,7 @@ void kmain(void) {
     print_ok("PS/2 Mouse online (IRQ12)");
 
     wm_init(fb);
-    print_ok("Obsidian Glass compositor ready (auto-boot enabled)");
+    print_ok("Obsidian Glass 2.5 compositor ready (4 wallpapers + fast cursor blit)");
 
     shell_init(fb->width, fb->height, fb->bpp);
 
@@ -442,9 +442,24 @@ void kmain(void) {
     shell_execute("exec /bin/nyxcat.elf");
     shell_execute("test-net-privacy");
 
+    int safe_cli = 0;
+    if (cmdline_request.response && cmdline_request.response->cmdline) {
+        const char *cl = cmdline_request.response->cmdline;
+        for (size_t i = 0; cl[i] != '\0'; i++) {
+            if (cl[i] == 's' && cl[i + 1] == 'a' && cl[i + 2] == 'f' && cl[i + 3] == 'e') {
+                safe_cli = 1;
+                break;
+            }
+        }
+    }
+
 #if NYX_AUTO_GUI
-    serial_print("[OK] Entering Obsidian Glass 2.0 desktop (ESC or CLI returns)...\n");
-    wm_run();
+    if (safe_cli) {
+        serial_print("[OK] Safe Mode / CLI requested via Limine cmdline.\n");
+    } else {
+        serial_print("[OK] Entering Obsidian Glass 2.5 desktop (ESC or CLI returns)...\n");
+        wm_run();
+    }
 #endif
 
     fb_print("\n  ");

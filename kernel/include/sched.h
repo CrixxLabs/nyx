@@ -63,6 +63,7 @@ int task_create_user_mapped(const char *name, uint64_t pml4_phys, uint64_t entry
 void task_sleep(uint64_t ticks);
 void task_yield(void);
 void task_exit(void);
+int  task_kill(int pid);
 void sched_on_tick(uint64_t current_tick);
 
 void sched_inc_current_counter(void);
