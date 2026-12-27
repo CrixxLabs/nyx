@@ -243,7 +243,7 @@ static void cmd_clear(void) {
     fb_set_colors(NYX_COLOR_CRIMSON, NYX_COLOR_OBSIDIAN);
     fb_print("NYX");
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("  |  CrixxLabs/nyx  |  v3.1: Live ISO + OOBE + Obsidian 2.5\n");
+    fb_print("  |  CrixxLabs/nyx  |  v3.2: Splash + Settings Hub + 15 Apps\n");
 
     fb_set_cursor(0, 5);
     fb_set_colors(NYX_COLOR_TEXT, NYX_COLOR_OBSIDIAN);
@@ -256,7 +256,7 @@ static void cmd_sysinfo(void) {
 
     out_color_str(NYX_COLOR_CRIMSON, "  Nyx System Information:\n");
     out_str("    OS          : Nyx OS (CrixxLabs/nyx)\n");
-    out_str("    Version     : v3.1 (Live ISO + OOBE + Obsidian Glass 2.5)\n");
+    out_str("    Version     : v3.2 (Splash + Snapping + Settings Hub + 15 Apps)\n");
     out_str("    Arch        : x86_64 (SYSCALL/SYSRET + TSS + 4-level paging)\n");
     out_str("    Storage     : ");
     if (ata_is_present()) {

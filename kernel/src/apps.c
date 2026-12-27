@@ -1069,164 +1069,324 @@ static void calc_click(win_t *w, int rx, int ry, int button) {
 }
 
 /* ==========================================================================
- * APP 6: Settings (v3.0.1 16px gap fix + Wallpaper + Profile + PIN + OOBE)
+ * APP 6: Unified Settings Hub (2-Column, 7 Sidebar Tabs, Save All Bar)
  * ========================================================================== */
 
-static int g_set_saved = 0;
+static int g_set_tab      = 0; /* 0..6 */
+static int g_set_field    = 0; /* Account tab: 0=username, 1=pin */
+static int g_set_saved    = 0; /* 0=none, 1=ATA, 2=RAM, 3=backup */
+
+static int run_config_backup(void) {
+    char b1[512], b2[256];
+    int ok = 1;
+    (void)nyxfs_create("/etc/backup", NYXFS_DIR);
+    int64_t n1 = nyxfs_read("/etc/nyx.conf", b1, sizeof(b1));
+    if (n1 >= 0) ok &= (nyxfs_write("/etc/backup/nyx.conf.bak", b1, (size_t)n1) == 0);
+    int64_t n2 = nyxfs_read("/etc/user.conf", b2, sizeof(b2));
+    if (n2 >= 0) ok &= (nyxfs_write("/etc/backup/user.conf.bak", b2, (size_t)n2) == 0);
+    if (ata_is_present() && !config_get()->live_mode && ok) {
+        return (nyxfs_sync() == 0) ? 1 : 2;
+    }
+    return ok ? 2 : -1;
+}
 
 static void settings_draw(win_t *w, int cx, int cy, int cw, int ch) {
-    (void)w; (void)ch;
+    (void)w;
     nyx_config_t *cfg = config_get();
+    uint32_t acc = og_accent();
     uint32_t acc_glow = og_accent_glow();
-    int pad = 18;
-    og_theme_t cur_t = gfx_get_theme();
-    og_wallpaper_t cur_w = gfx_get_wallpaper();
+    uint32_t acc_soft = og_accent_soft();
 
-    /* Accent themes */
-    gfx_text(cx + pad, cy + pad, "ACCENT THEME", acc_glow, &g_font_ui_bold);
-    static const char *const tnames[3] = { "Crimson", "Ice Cyan", "Emerald" };
-    static const uint32_t tcols[3]     = { 0xDC143C, 0x38BDF8, 0x34D399 };
-    int bw = (cw - pad * 2 - 20) / 3;
-    for (int i = 0; i < 3; i++) {
-        int bx = cx + pad + i * (bw + 10), by = cy + pad + 20;
-        int active = ((int)cur_t == i);
-        gfx_rounded_rect(bx, by, bw, 32, 8, active ? OG_SURFACE_HOVER : OG_SURFACE_DARK, 240);
-        gfx_rounded_outline(bx, by, bw, 32, 8, active ? tcols[i] : OG_BORDER_SUBTLE);
-        gfx_circle_aa(bx + 18, by + 16, 6, tcols[i], 255);
-        gfx_text(bx + 32, by + 9, tnames[i], active ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+    int pad = 12;
+    int side_w = 176;
+    int footer_h = 46;
+    int body_h = ch - pad * 2 - footer_h - 6;
+
+    /* Left frosted sidebar */
+    gfx_rounded_rect(cx + pad, cy + pad, side_w, body_h, 8, OG_SURFACE_DARK, 240);
+    gfx_rounded_outline(cx + pad, cy + pad, side_w, body_h, 8, 0x24242E);
+
+    static const char *const tabs[7] = {
+        "System & Display",
+        "Account & Lock",
+        "Privacy & Caps",
+        "Network",
+        "Sound",
+        "Storage & Recovery",
+        "About"
+    };
+    for (int i = 0; i < 7; i++) {
+        int ty = cy + pad + 10 + i * 38;
+        int sel = (g_set_tab == i);
+        if (sel) {
+            gfx_rounded_rect(cx + pad + 8, ty, side_w - 16, 32, 6, acc_soft, 230);
+            gfx_rounded_rect(cx + pad + 8, ty + 6, 3, 20, 1, acc_glow, 255);
+        }
+        gfx_text(cx + pad + 20, ty + 9, tabs[i], sel ? OG_TEXT : OG_TEXT_MUTED,
+                 sel ? &g_font_ui_bold : &g_font_ui);
     }
 
-    /* 4 Wallpapers */
-    int wy = cy + pad + 64;
-    gfx_text(cx + pad, wy, "WALLPAPER", acc_glow, &g_font_ui_bold);
-    int ww = (cw - pad * 2 - 10) / 2;
-    for (int i = 0; i < 4; i++) {
-        int bx = cx + pad + (i % 2) * (ww + 10);
-        int by = wy + 20 + (i / 2) * 32;
-        int sel = ((int)cur_w == i);
-        gfx_rounded_rect(bx, by, ww, 26, 6, sel ? og_accent_soft() : OG_SURFACE_DARK, 240);
-        gfx_rounded_outline(bx, by, ww, 26, 6, sel ? og_accent() : OG_BORDER_SUBTLE);
-        gfx_text(bx + 12, by + 5, gfx_wallpaper_label((og_wallpaper_t)i),
-                 sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+    /* Right detail pane */
+    int rx = cx + pad + side_w + 10;
+    int rw = cw - pad * 2 - side_w - 10;
+    gfx_rounded_rect(rx, cy + pad, rw, body_h, 8, OG_SURFACE_DARK, 240);
+    gfx_rounded_outline(rx, cy + pad, rw, body_h, 8, 0x24242E);
+
+    int px = rx + 20;
+    int py = cy + pad + 16;
+
+    if (g_set_tab == 0) {
+        gfx_text(px, py, "SYSTEM & DISPLAY", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 24, "Resolution: 1280 x 800 @ 32bpp AA  |  Obsidian Glass 2.5", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(px, py + 52, "ACCENT THEME", acc_glow, &g_font_ui_bold);
+        static const char *const tn[3] = { "Crimson", "Ice Cyan", "Emerald" };
+        static const uint32_t tc[3] = { 0xDC143C, 0x38BDF8, 0x34D399 };
+        int bw = (rw - 40 - 20) / 3;
+        for (int i = 0; i < 3; i++) {
+            int bx = px + i * (bw + 10), by = py + 74;
+            int act = ((int)gfx_get_theme() == i);
+            gfx_rounded_rect(bx, by, bw, 34, 8, act ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, 240);
+            gfx_rounded_outline(bx, by, bw, 34, 8, act ? tc[i] : OG_BORDER_SUBTLE);
+            gfx_circle_aa(bx + 16, by + 17, 5, tc[i], 255);
+            gfx_text(bx + 28, by + 10, tn[i], act ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+        }
+
+        gfx_text(px, py + 130, "WALLPAPER", acc_glow, &g_font_ui_bold);
+        int ww = (rw - 40 - 12) / 2;
+        for (int i = 0; i < 4; i++) {
+            int bx = px + (i % 2) * (ww + 12);
+            int by = py + 154 + (i / 2) * 44;
+            int sel = ((int)gfx_get_wallpaper() == i);
+            gfx_rounded_rect(bx, by, ww, 36, 8, sel ? acc_soft : OG_SURFACE_ELEVATED, 240);
+            gfx_rounded_outline(bx, by, ww, 36, 8, sel ? acc : OG_BORDER_SUBTLE);
+            gfx_circle_aa(bx + 16, by + 18, 4, sel ? acc_glow : OG_TEXT_DIM, 255);
+            gfx_text(bx + 28, by + 10, gfx_wallpaper_label((og_wallpaper_t)i),
+                     sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+        }
+    } else if (g_set_tab == 1) {
+        gfx_text(px, py, "ACCOUNT & LOCAL LOCK", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 24, "Offline local profile stored in /etc/user.conf (no cloud).", OG_TEXT_MUTED, &g_font_ui);
+
+        gfx_text(px, py + 58, "USERNAME (click & type)", acc_glow, &g_font_ui_bold);
+        gfx_rounded_rect(px, py + 80, rw - 40, 34, 7, OG_SURFACE_ELEVATED, 245);
+        gfx_rounded_outline(px, py + 80, rw - 40, 34, 7, (g_set_field == 0) ? acc : OG_BORDER_SUBTLE);
+        gfx_text(px + 12, py + 89, cfg->username, OG_TEXT, &g_font_mono);
+
+        gfx_text(px, py + 132, "LOCAL PIN / PASSPHRASE (empty disables Lock)", acc_glow, &g_font_ui_bold);
+        gfx_rounded_rect(px, py + 154, rw - 40, 34, 7, OG_SURFACE_ELEVATED, 245);
+        gfx_rounded_outline(px, py + 154, rw - 40, 34, 7, (g_set_field == 1) ? acc : OG_BORDER_SUBTLE);
+        char stars[NYX_PIN_MAX];
+        size_t pl = a_strlen(cfg->pin);
+        for (size_t i = 0; i < pl; i++) stars[i] = '*';
+        stars[pl] = '\0';
+        gfx_text(px + 12, py + 163, (pl > 0) ? stars : "(no PIN set)", (pl > 0) ? OG_TEXT : OG_TEXT_DIM, &g_font_mono);
+
+        draw_btn(px, py + 210, 128, 30, "Lock Now", config_has_pin() ? 1 : 0);
+        gfx_text(px + 142, py + 218, config_has_pin() ? "PIN active & ready" : "Set a PIN above first",
+                 config_has_pin() ? OG_OK_GREEN : OG_TEXT_DIM, &g_font_ui);
+    } else if (g_set_tab == 2) {
+        gfx_text(px, py, "PRIVACY & CAPABILITIES", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 24, "Zero ambient authority. All Ring 3 syscalls are checked.", OG_TEXT_MUTED, &g_font_ui);
+
+        gfx_rounded_rect(px, py + 54, rw - 40, 34, 7, OG_GREEN_SOFT, 230);
+        gfx_rounded_outline(px, py + 54, rw - 40, 34, 7, OG_OK_GREEN);
+        gfx_text(px + 14, py + 63, "telemetry=disabled (hardcoded - cannot be enabled)", OG_OK_GREEN, &g_font_ui_bold);
+
+        gfx_text(px, py + 106, "DEFAULT PROFILE", acc_glow, &g_font_ui_bold);
+        static const char *const pnames[3] = { "Strict (CAP_NONE)", "Balanced (CAP_FS_READ)", "Developer (CON|CLK|FSR)" };
+        for (int i = 0; i < 3; i++) {
+            int by = py + 128 + i * 38;
+            int sel = ((int)cfg->profile == i);
+            gfx_rounded_rect(px, by, rw - 40, 32, 7, sel ? acc_soft : OG_SURFACE_ELEVATED, 240);
+            gfx_rounded_outline(px, by, rw - 40, 32, 7, sel ? acc : OG_BORDER_SUBTLE);
+            gfx_circle_aa(px + 16, by + 16, 4, sel ? acc_glow : OG_TEXT_DIM, 255);
+            gfx_text(px + 28, by + 9, pnames[i], sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+        }
+        draw_btn(px, py + 252, 184, 28, "Open Privacy & Tasks", 0);
+    } else if (g_set_tab == 3) {
+        gfx_text(px, py, "NETWORK (INTEL E1000)", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 26, net_is_up() ? "Link Status : ONLINE (10.0.2.15 / gw 10.0.2.2)"
+                                          : "Link Status : OFFLINE",
+                 net_is_up() ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui_bold);
+        gfx_text(px, py + 48, "DNS Server  : 10.0.2.3:53 (QEMU SLIRP)", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(px, py + 70, "Boot Traffic: ZERO outbound calls on boot", OG_OK_GREEN, &g_font_ui);
+
+        gfx_rounded_rect(px, py + 104, rw - 40, 44, 8, OG_SURFACE_ELEVATED, 240);
+        gfx_rounded_outline(px, py + 104, rw - 40, 44, 8, 0x24242E);
+        gfx_text(px + 14, py + 118, "CAP_NET Gate", OG_TEXT, &g_font_ui_bold);
+        draw_btn(px + rw - 40 - 116, py + 113, 102, 26,
+                 cfg->net_gate_enabled ? "Gate: ON" : "Gate: OFF", cfg->net_gate_enabled);
+
+        draw_btn(px, py + 168, 128, 30, "Test Ping", 1);
+        draw_btn(px + 142, py + 168, 128, 30, "Test DNS", 0);
+    } else if (g_set_tab == 4) {
+        gfx_text(px, py, "SOUND & AUDIO", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 24, audio_get_controller_name(), OG_TEXT_MUTED, &g_font_ui);
+
+        gfx_rounded_rect(px, py + 60, rw - 40, 56, 8, OG_SURFACE_ELEVATED, 240);
+        gfx_rounded_outline(px, py + 60, rw - 40, 56, 8, 0x24242E);
+        gfx_text(px + 16, py + 80, "System Audio", OG_TEXT, &g_font_ui_bold);
+
+        int tgl_x = rx + rw - 20 - 204;
+        gfx_rounded_rect(tgl_x, py + 74, 88, 28, 6,
+                         audio_is_enabled() ? OG_GREEN_SOFT : OG_SURFACE_DARK, 240);
+        gfx_rounded_outline(tgl_x, py + 74, 88, 28, 6,
+                            audio_is_enabled() ? OG_OK_GREEN : OG_BORDER_SUBTLE);
+        gfx_text(tgl_x + 16, py + 80, audio_is_enabled() ? "Sound ON" : "Muted",
+                 audio_is_enabled() ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui_bold);
+
+        /* Generous 20 px gap before Test Sound */
+        int snd_x = rx + rw - 20 - 96;
+        draw_btn(snd_x, py + 74, 88, 28, "Test Sound", 1);
+    } else if (g_set_tab == 5) {
+        int used = 0;
+        for (int i = 0; i < NYXFS_MAX_NODES; i++) {
+            const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
+            if (n && n->type != NYXFS_FREE) used++;
+        }
+        gfx_text(px, py, "STORAGE & RECOVERY", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 26, ata_is_present() ? "Disk Mode: Persistent ATA (NYXFS001)"
+                                               : "Disk Mode: Live Ramdisk (ISO-only)",
+                 ata_is_present() ? OG_OK_GREEN : acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 50, "NyxFS Nodes Used:", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text_dec(px + 132, py + 50, (uint64_t)used, OG_TEXT, &g_font_ui_bold);
+        gfx_text(px + 156, py + 50, "/ 64", OG_TEXT_DIM, &g_font_ui);
+
+        draw_btn(px, py + 94, 152, 32, "Backup Config", 1);
+        draw_btn(px + 166, py + 94, 168, 32, "Open Nyx Backup", 0);
+        draw_btn(px, py + 142, 224, 32, "Reset / Re-run OOBE Setup", 0);
+    } else {
+        gfx_text(px, py, "ABOUT NYX OS v3.2", acc_glow, &g_font_ui_bold);
+        gfx_text(px, py + 28, "CrixxLabs / nyx v3.2  -  Obsidian Glass 2.5", OG_TEXT, &g_font_ui_bold);
+        gfx_text(px, py + 50, "Build: -std=gnu11 -O2 -Wall -Wextra -Werror (0 warnings)", OG_TEXT_MUTED, &g_font_mono);
+        uint64_t k_kib = ((uint64_t)(__kernel_end - __kernel_start) + 1023) / 1024;
+        gfx_text(px, py + 76, "Kernel:", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text_dec(px + 60, py + 76, k_kib, OG_TEXT, &g_font_ui_bold);
+        gfx_text(px + 94, py + 76, "KiB  |  CPU:", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text_clipped(px + 172, py + 76, rw - 200, hw_probe_get_info()->brand, OG_TEXT, &g_font_ui);
+        gfx_text(px, py + 102, "RAM:", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text_dec(px + 42, py + 102, pmm_get_used_bytes() / (1024 * 1024), acc_glow, &g_font_ui_bold);
+        gfx_text(px + 64, py + 102, "/", OG_TEXT_DIM, &g_font_ui);
+        gfx_text_dec(px + 76, py + 102, pmm_get_total_bytes() / (1024 * 1024), OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(px + 108, py + 102, "MB   |   Heap:", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text_dec(px + 198, py + 102, heap_get_used_bytes() / 1024, acc_glow, &g_font_ui_bold);
+        gfx_text(px + 224, py + 102, "/ 512 KB", OG_TEXT_DIM, &g_font_ui);
+        gfx_text(px, py + 136, "Author: Arjun Ramesh (CrixxLabs)  -  MIT License", OG_TEXT_MUTED, &g_font_ui);
     }
 
-    /* Audio (FIXED: 16 px clean gap between Sound ON pill and Test Sound!) */
-    int ay = wy + 96;
-    gfx_text(cx + pad, ay, "AUDIO", acc_glow, &g_font_ui_bold);
-    gfx_rounded_rect(cx + pad, ay + 20, cw - pad * 2, 42, 8, OG_SURFACE_DARK, 240);
-    gfx_rounded_outline(cx + pad, ay + 20, cw - pad * 2, 42, 8, 0x24242E);
-    gfx_text_clipped(cx + pad + 14, ay + 33, 210, audio_get_controller_name(), OG_TEXT_MUTED, &g_font_ui);
-
-    int tgl_x = cx + cw - pad - 196;
-    gfx_rounded_rect(tgl_x, ay + 28, 86, 26, 6,
-                     audio_is_enabled() ? OG_GREEN_SOFT : OG_SURFACE_ELEVATED, 240);
-    gfx_rounded_outline(tgl_x, ay + 28, 86, 26, 6,
-                        audio_is_enabled() ? OG_OK_GREEN : OG_BORDER_SUBTLE);
-    gfx_text(tgl_x + 15, ay + 33, audio_is_enabled() ? "Sound ON" : "Muted",
-             audio_is_enabled() ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui_bold);
-
-    /* 16 px gap before Test Sound */
-    int snd_x = cx + cw - pad - 94;
-    draw_btn(snd_x, ay + 28, 84, 26, "Test Sound", 1);
-
-    /* User Profile & Privacy Profile */
-    int py = ay + 74;
-    gfx_text(cx + pad, py, "USER & PRIVACY PROFILE", acc_glow, &g_font_ui_bold);
-    gfx_rounded_rect(cx + pad, py + 20, cw - pad * 2, 74, 8, OG_SURFACE_DARK, 240);
-    gfx_rounded_outline(cx + pad, py + 20, cw - pad * 2, 74, 8, 0x24242E);
-
-    gfx_text(cx + pad + 14, py + 29, "User:", OG_TEXT_MUTED, &g_font_ui);
-    gfx_text(cx + pad + 56, py + 29, cfg->username, OG_TEXT, &g_font_ui_bold);
-    gfx_text(cx + pad + 190, py + 29, "PIN:", OG_TEXT_MUTED, &g_font_ui);
-    gfx_text(cx + pad + 224, py + 29, config_has_pin() ? "Active (Lock Ready)" : "None",
-             config_has_pin() ? OG_OK_GREEN : OG_TEXT_DIM, &g_font_ui_bold);
-
-    gfx_text(cx + pad + 14, py + 52, "Telemetry: DISABLED (hardcoded)", OG_OK_GREEN, &g_font_ui_bold);
-    draw_btn(cx + cw - pad - 148, py + 48, 136, 24, "Cycle Policy", 0);
-    gfx_text(cx + pad + 14, py + 72, config_profile_name(cfg->profile), acc_glow, &g_font_mono);
-    gfx_text(cx + pad + 100, py + 72, config_profile_caps_label(cfg->profile), OG_TEXT_MUTED, &g_font_mono);
-
-    /* Footer actions */
-    int sy = py + 108;
-    draw_btn(cx + pad, sy, 126, 30, "Save Config", 1);
-    draw_btn(cx + pad + 138, sy, 152, 30, "Re-run Setup Wizard", 0);
-    if (g_set_saved == 1) {
-        gfx_text(cx + pad + 302, sy + 7, "Saved to ATA", OG_OK_GREEN, &g_font_ui_bold);
-    } else if (g_set_saved == 2) {
-        gfx_text(cx + pad + 302, sy + 7, "Saved (RAM)", OG_TEXT_MUTED, &g_font_ui);
-    }
+    /* Persistent bottom Save All Settings bar */
+    int fy = cy + ch - footer_h;
+    gfx_rect_alpha(cx + pad, fy - 4, cw - pad * 2, 1, OG_BORDER_SUBTLE, 200);
+    draw_btn(cx + pad, fy + 4, 152, 30, "Save All Settings", 1);
+    if (g_set_saved == 1)      gfx_text(cx + pad + 168, fy + 11, "Saved /etc/nyx.conf to ATA disk", OG_OK_GREEN, &g_font_ui_bold);
+    else if (g_set_saved == 2) gfx_text(cx + pad + 168, fy + 11, "Saved /etc/nyx.conf (RAM only)", OG_TEXT_MUTED, &g_font_ui);
+    else if (g_set_saved == 3) gfx_text(cx + pad + 168, fy + 11, "Config snapshot saved to /etc/backup/", OG_OK_GREEN, &g_font_ui_bold);
 }
 
 static void settings_click(win_t *w, int rx, int ry, int button) {
     (void)button;
     nyx_config_t *cfg = config_get();
-    int cw = w->w - 2, pad = 18;
+    int cw = w->w - 2, ch = w->h - 35;
+    int pad = 12, side_w = 176, footer_h = 46;
 
-    /* Theme switcher */
-    int bw = (cw - pad * 2 - 20) / 3;
-    if (ry >= pad + 20 && ry < pad + 52) {
-        for (int i = 0; i < 3; i++) {
-            int bx = pad + i * (bw + 10);
-            if (rx >= bx && rx < bx + bw) {
-                gfx_set_theme((og_theme_t)i);
-                cfg->theme = (og_theme_t)i;
-                g_set_saved = 0;
-                return;
+    /* Footer Save All */
+    int fy = ch - footer_h;
+    if (ry >= fy + 4 && ry < fy + 34 && rx >= pad && rx < pad + 152) {
+        int rc = config_save(1);
+        g_set_saved = (rc == 1) ? 1 : 2;
+        return;
+    }
+
+    /* Sidebar tabs */
+    if (rx >= pad && rx < pad + side_w) {
+        for (int i = 0; i < 7; i++) {
+            int ty = pad + 10 + i * 38;
+            if (ry >= ty && ry < ty + 32) { g_set_tab = i; g_set_saved = 0; return; }
+        }
+        return;
+    }
+
+    int px = pad + side_w + 10 + 20;
+    int rw = cw - pad * 2 - side_w - 10;
+    int py = pad + 16;
+
+    if (g_set_tab == 0) {
+        int bw = (rw - 40 - 20) / 3;
+        if (ry >= py + 74 && ry < py + 108) {
+            for (int i = 0; i < 3; i++) {
+                int bx = px + i * (bw + 10);
+                if (rx >= bx && rx < bx + bw) { gfx_set_theme((og_theme_t)i); cfg->theme = (og_theme_t)i; g_set_saved = 0; return; }
             }
         }
-    }
-
-    /* Wallpaper picker */
-    int wy = pad + 64;
-    int ww = (cw - pad * 2 - 10) / 2;
-    for (int i = 0; i < 4; i++) {
-        int bx = pad + (i % 2) * (ww + 10);
-        int by = wy + 20 + (i / 2) * 32;
-        if (rx >= bx && rx < bx + ww && ry >= by && ry < by + 26) {
-            gfx_set_wallpaper((og_wallpaper_t)i);
-            cfg->wallpaper = (og_wallpaper_t)i;
-            g_set_saved = 0;
-            return;
+        int ww = (rw - 40 - 12) / 2;
+        for (int i = 0; i < 4; i++) {
+            int bx = px + (i % 2) * (ww + 12), by = py + 154 + (i / 2) * 44;
+            if (rx >= bx && rx < bx + ww && ry >= by && ry < by + 36) {
+                gfx_set_wallpaper((og_wallpaper_t)i); cfg->wallpaper = (og_wallpaper_t)i; g_set_saved = 0; return;
+            }
         }
-    }
-
-    /* Audio */
-    int ay = wy + 96;
-    if (ry >= ay + 28 && ry < ay + 54) {
-        int tgl_x = cw - pad - 196;
-        int snd_x = cw - pad - 94;
-        if (rx >= tgl_x && rx < tgl_x + 86) {
-            audio_set_enabled(!audio_is_enabled());
-            cfg->sound_enabled = audio_is_enabled();
-            g_set_saved = 0;
-        } else if (rx >= snd_x && rx < snd_x + 84) {
-            audio_startup_chord();
+    } else if (g_set_tab == 1) {
+        if (rx >= px && rx < px + rw - 40) {
+            if (ry >= py + 80 && ry < py + 114) g_set_field = 0;
+            else if (ry >= py + 154 && ry < py + 188) g_set_field = 1;
         }
-        return;
-    }
-
-    /* Cycle Privacy Profile */
-    int py = ay + 74;
-    if (rx >= cw - pad - 148 && rx < cw - pad - 12 && ry >= py + 48 && ry < py + 72) {
-        cfg->profile = (nyx_privacy_profile_t)(((int)cfg->profile + 1) % 3);
-        g_set_saved = 0;
-        return;
-    }
-
-    /* Footer */
-    int sy = py + 108;
-    if (ry >= sy && ry < sy + 30) {
-        if (rx >= pad && rx < pad + 126) {
-            int rc = config_save(1);
-            g_set_saved = (rc == 1) ? 1 : 2;
-        } else if (rx >= pad + 138 && rx < pad + 290) {
+        if (ry >= py + 210 && ry < py + 240 && rx >= px && rx < px + 128 && config_has_pin()) {
+            wm_lock_screen();
+        }
+    } else if (g_set_tab == 2) {
+        for (int i = 0; i < 3; i++) {
+            int by = py + 128 + i * 38;
+            if (rx >= px && rx < px + rw - 40 && ry >= by && ry < by + 32) {
+                cfg->profile = (nyx_privacy_profile_t)i; g_set_saved = 0; return;
+            }
+        }
+        if (rx >= px && rx < px + 184 && ry >= py + 252 && ry < py + 280) {
+            wm_open_or_focus(2); /* Privacy & Tasks */
+        }
+    } else if (g_set_tab == 3) {
+        if (ry >= py + 113 && ry < py + 139 && rx >= px + rw - 40 - 116 && rx < px + rw - 40 - 14) {
+            cfg->net_gate_enabled = !cfg->net_gate_enabled; g_set_saved = 0;
+        } else if (ry >= py + 168 && ry < py + 198) {
+            if (rx >= px && rx < px + 128) apps_run_in_term("ping 10.0.2.2");
+            else if (rx >= px + 142 && rx < px + 270) apps_run_in_term("dns example.com");
+        }
+    } else if (g_set_tab == 4) {
+        int r_edge = pad + side_w + 10 + rw;
+        if (ry >= py + 74 && ry < py + 102) {
+            if (rx >= r_edge - 20 - 204 && rx < r_edge - 20 - 116) {
+                audio_set_enabled(!audio_is_enabled()); cfg->sound_enabled = audio_is_enabled(); g_set_saved = 0;
+            } else if (rx >= r_edge - 20 - 96 && rx < r_edge - 20 - 8) {
+                audio_startup_chord();
+            }
+        }
+    } else if (g_set_tab == 5) {
+        if (ry >= py + 94 && ry < py + 126) {
+            if (rx >= px && rx < px + 152) {
+                (void)run_config_backup();
+                g_set_saved = 3;
+            } else if (rx >= px + 166 && rx < px + 334) {
+                wm_open_or_focus(14); /* Nyx Backup */
+            }
+        } else if (ry >= py + 142 && ry < py + 174 && rx >= px && rx < px + 224) {
             wm_open_setup();
         }
     }
 }
 
+static void settings_key(win_t *w, char key) {
+    (void)w;
+    if (g_set_tab != 1) return;
+    nyx_config_t *cfg = config_get();
+    if (key == '\t') { g_set_field = !g_set_field; return; }
+    char *dst = (g_set_field == 0) ? cfg->username : cfg->pin;
+    size_t max = (g_set_field == 0) ? (NYX_USER_MAX - 1) : (NYX_PIN_MAX - 1);
+    size_t len = a_strlen(dst);
+    if (key == '\b') { if (len > 0) dst[len - 1] = '\0'; g_set_saved = 0; }
+    else if (key >= 0x20 && key <= 0x7E && len < max) { dst[len] = key; dst[len + 1] = '\0'; g_set_saved = 0; }
+}
+
 /* ==========================================================================
- * APP 7: About Nyx v3.1
+ * APP 7: About Nyx v3.2
  * ========================================================================== */
 
 static void about_draw(win_t *w, int cx, int cy, int cw, int ch) {
@@ -1236,8 +1396,8 @@ static void about_draw(win_t *w, int cx, int cy, int cw, int ch) {
     int pad = 22;
 
     gfx_text(cx + pad, cy + pad, "NYX", acc_glow, &g_font_display);
-    gfx_text(cx + pad + 66, cy + pad + 2, "CrixxLabs / nyx v3.1", OG_TEXT, &g_font_ui_bold);
-    gfx_text(cx + pad + 66, cy + pad + 18, "Standalone Live ISO + OOBE + Obsidian Glass 2.5", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text(cx + pad + 66, cy + pad + 2, "CrixxLabs / nyx v3.2", OG_TEXT, &g_font_ui_bold);
+    gfx_text(cx + pad + 66, cy + pad + 18, "Boot Splash + Snapping + Settings Hub + 15 Apps", OG_TEXT_MUTED, &g_font_ui);
     gfx_rect_alpha(cx + pad, cy + pad + 42, cw - pad * 2, 1, OG_BORDER_SUBTLE, 200);
 
     uint64_t k_kib = ((uint64_t)(__kernel_end - __kernel_start) + 1023) / 1024;
@@ -1553,14 +1713,283 @@ static void pkg_click(win_t *w, int rx, int ry, int button) {
     }
 }
 
+/* ==========================================================================
+ * APP 12: Nyx Vault (Offline Local Secret Notes - Keyed XOR Stream Cipher)
+ * ========================================================================== */
+
+#define VAULT_MAX 512
+static char   g_vault_buf[VAULT_MAX] = "";
+static size_t g_vault_len = 0;
+static int    g_vault_unlocked = 0;
+static char   g_vault_pin[NYX_PIN_MAX] = "";
+static char   g_vault_msg[64] = "";
+
+static void vault_xor(char *data, size_t len, const char *key) {
+    size_t kl = a_strlen(key);
+    if (kl == 0) { key = "nyx"; kl = 3; }
+    for (size_t i = 0; i < len; i++) {
+        uint8_t k = (uint8_t)key[i % kl];
+        data[i] = (char)((uint8_t)data[i] ^ (uint8_t)(k ^ (uint8_t)((i * 31u + 0x5Au) & 0xFF)));
+    }
+}
+
+static void vault_unlock(void) {
+    if (config_has_pin() && !config_verify_pin(g_vault_pin)) {
+        a_copy(g_vault_msg, "Wrong PIN!", sizeof(g_vault_msg));
+        g_vault_pin[0] = '\0';
+        return;
+    }
+    const char *key = config_has_pin() ? config_get()->pin : "nyx-local";
+    int64_t n = nyxfs_read_raw("/etc/vault.dat", g_vault_buf, VAULT_MAX - 1);
+    if (n > 0) {
+        g_vault_len = (size_t)n;
+        vault_xor(g_vault_buf, g_vault_len, key);
+        g_vault_buf[g_vault_len] = '\0';
+    } else {
+        a_copy(g_vault_buf, "Offline Vault ready.\nType secrets here and click Save.", VAULT_MAX);
+        g_vault_len = a_strlen(g_vault_buf);
+    }
+    g_vault_unlocked = 1;
+    a_copy(g_vault_msg, "Unlocked", sizeof(g_vault_msg));
+}
+
+static void vault_save(void) {
+    const char *key = config_has_pin() ? config_get()->pin : "nyx-local";
+    char enc[VAULT_MAX];
+    for (size_t i = 0; i < g_vault_len; i++) enc[i] = g_vault_buf[i];
+    vault_xor(enc, g_vault_len, key);
+    if (nyxfs_write("/etc/vault.dat", enc, g_vault_len) == 0) {
+        if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
+        a_copy(g_vault_msg, "Encrypted & saved (/etc/vault.dat)", sizeof(g_vault_msg));
+    }
+}
+
+static void vault_draw(win_t *w, int cx, int cy, int cw, int ch) {
+    (void)w;
+    uint32_t acc_glow = og_accent_glow();
+    int pad = 16;
+
+    gfx_text(cx + pad, cy + pad, "NYX VAULT (OFFLINE, ZERO NETWORK)", acc_glow, &g_font_ui_bold);
+    gfx_text(cx + pad, cy + pad + 18, "XOR stream cipher (full AES-GCM planned for v4.0).", OG_TEXT_DIM, &g_font_ui);
+
+    if (!g_vault_unlocked) {
+        gfx_rounded_rect(cx + pad, cy + pad + 56, cw - pad * 2, 136, 10, OG_SURFACE_DARK, 240);
+        gfx_rounded_outline(cx + pad, cy + pad + 56, cw - pad * 2, 136, 10, 0x24242E);
+        gfx_text(cx + pad + 20, cy + pad + 76,
+                 config_has_pin() ? "Enter your local PIN to unlock vault:" : "No PIN set - click Unlock to open vault:",
+                 OG_TEXT, &g_font_ui_bold);
+        if (config_has_pin()) {
+            char stars[NYX_PIN_MAX];
+            size_t pl = a_strlen(g_vault_pin);
+            for (size_t i = 0; i < pl; i++) stars[i] = '*';
+            stars[pl] = '\0';
+            gfx_rounded_rect(cx + pad + 20, cy + pad + 104, cw - pad * 2 - 40, 32, 7, OG_SURFACE_ELEVATED, 245);
+            gfx_rounded_outline(cx + pad + 20, cy + pad + 104, cw - pad * 2 - 40, 32, 7, og_accent());
+            gfx_text(cx + pad + 32, cy + pad + 112, stars, OG_TEXT, &g_font_mono);
+        }
+        draw_btn(cx + pad + 20, cy + pad + 148, 120, 28, "Unlock", 1);
+        if (g_vault_msg[0]) gfx_text(cx + pad + 156, cy + pad + 154, g_vault_msg, acc_glow, &g_font_ui_bold);
+        return;
+    }
+
+    draw_btn(cx + pad, cy + pad + 42, 86, 26, "Save", 1);
+    draw_btn(cx + pad + 96, cy + pad + 42, 86, 26, "Lock", 0);
+    if (g_vault_msg[0]) gfx_text(cx + pad + 196, cy + pad + 48, g_vault_msg, OG_OK_GREEN, &g_font_ui);
+
+    int ed_y = cy + pad + 78, ed_h = ch - pad * 2 - 78;
+    gfx_rounded_rect(cx + pad, ed_y, cw - pad * 2, ed_h, 8, OG_SURFACE_DARK, 240);
+    gfx_rounded_outline(cx + pad, ed_y, cw - pad * 2, ed_h, 8, 0x24242E);
+    int px = cx + pad + 14, py = ed_y + 12, cur_x = px;
+    for (size_t i = 0; i < g_vault_len && py + 12 < ed_y + ed_h - 8; i++) {
+        char c = g_vault_buf[i];
+        if (c == '\n') { cur_x = px; py += g_font_mono.line_height; continue; }
+        char s[2] = { c, '\0' };
+        int adv = gfx_text_measure(s, &g_font_mono);
+        if (cur_x + adv > cx + cw - pad - 14) { cur_x = px; py += g_font_mono.line_height; }
+        gfx_text(cur_x, py, s, OG_TEXT, &g_font_mono);
+        cur_x += adv;
+    }
+}
+
+static void vault_click(win_t *w, int rx, int ry, int button) {
+    (void)w; (void)button;
+    int pad = 16;
+    if (!g_vault_unlocked) {
+        if (rx >= pad + 20 && rx < pad + 140 && ry >= pad + 148 && ry < pad + 176) vault_unlock();
+        return;
+    }
+    if (ry >= pad + 42 && ry < pad + 68) {
+        if (rx >= pad && rx < pad + 86) vault_save();
+        else if (rx >= pad + 96 && rx < pad + 182) {
+            g_vault_unlocked = 0;
+            g_vault_pin[0] = '\0';
+            a_copy(g_vault_msg, "Locked", sizeof(g_vault_msg));
+        }
+    }
+}
+
+static void vault_key(win_t *w, char key) {
+    (void)w;
+    if (!g_vault_unlocked) {
+        size_t pl = a_strlen(g_vault_pin);
+        if (key == '\n') vault_unlock();
+        else if (key == '\b' && pl > 0) g_vault_pin[pl - 1] = '\0';
+        else if (key >= 0x20 && key <= 0x7E && pl + 1 < NYX_PIN_MAX) {
+            g_vault_pin[pl] = key; g_vault_pin[pl + 1] = '\0';
+        }
+        return;
+    }
+    if (key == '\b' && g_vault_len > 0) g_vault_buf[--g_vault_len] = '\0';
+    else if ((key == '\n' || (key >= 0x20 && key <= 0x7E)) && g_vault_len + 1 < VAULT_MAX) {
+        g_vault_buf[g_vault_len++] = key;
+        g_vault_buf[g_vault_len] = '\0';
+    }
+}
+
+/* ==========================================================================
+ * APP 13: Nyx Viewer (Read-Only Text / Hex Inspector)
+ * ========================================================================== */
+
+static int g_view_idx = 0;
+static int g_view_hex = 0;
+
+static void viewer_next(void) {
+    for (int s = 1; s <= NYXFS_MAX_NODES; s++) {
+        int i = (g_view_idx + s) % NYXFS_MAX_NODES;
+        const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
+        if (n && n->type == NYXFS_FILE) { g_view_idx = i; return; }
+    }
+}
+
+static void viewer_draw(win_t *w, int cx, int cy, int cw, int ch) {
+    (void)w;
+    const nyxfs_node_t *n = nyxfs_get_node((size_t)g_view_idx);
+    if (!n || n->type != NYXFS_FILE) { viewer_next(); n = nyxfs_get_node((size_t)g_view_idx); }
+    int pad = 14;
+    draw_btn(cx + pad, cy + pad, 76, 24, "Next File", 0);
+    draw_btn(cx + pad + 84, cy + pad, 86, 24, g_view_hex ? "Text Mode" : "Hex Mode", 1);
+    if (n) {
+        gfx_text_clipped(cx + pad + 182, cy + pad + 4, cw - 200, n->path, og_accent_glow(), &g_font_ui_bold);
+    }
+
+    int py = cy + pad + 34, ph = ch - pad * 2 - 34;
+    gfx_rounded_rect(cx + pad, py, cw - pad * 2, ph, 8, OG_SURFACE_DARK, 240);
+    gfx_rounded_outline(cx + pad, py, cw - pad * 2, ph, 8, 0x24242E);
+    if (!n || n->type != NYXFS_FILE || !n->data) return;
+
+    if (g_view_hex) {
+        static const char hx[] = "0123456789ABCDEF";
+        int ry = py + 10;
+        size_t max_b = (n->size > 160) ? 160 : n->size;
+        for (size_t off = 0; off < max_b && ry + 14 < py + ph - 6; off += 8) {
+            char line[64];
+            size_t lp = 0;
+            line[lp++] = hx[(off >> 4) & 0xF]; line[lp++] = hx[off & 0xF];
+            line[lp++] = ':'; line[lp++] = ' ';
+            for (size_t k = 0; k < 8 && off + k < max_b; k++) {
+                uint8_t b = (uint8_t)n->data[off + k];
+                line[lp++] = hx[b >> 4]; line[lp++] = hx[b & 0xF]; line[lp++] = ' ';
+            }
+            line[lp++] = ' ';
+            for (size_t k = 0; k < 8 && off + k < max_b; k++) {
+                char chv = n->data[off + k];
+                line[lp++] = (chv >= 0x20 && chv <= 0x7E) ? chv : '.';
+            }
+            line[lp] = '\0';
+            gfx_text(cx + pad + 14, ry, line, OG_TEXT, &g_font_mono);
+            ry += g_font_mono.line_height;
+        }
+    } else {
+        int px = cx + pad + 14, ry = py + 10, cur_x = px;
+        size_t max_b = (n->size > 512) ? 512 : n->size;
+        for (size_t i = 0; i < max_b && ry + 12 < py + ph - 6; i++) {
+            char c = n->data[i];
+            if (c == '\n') { cur_x = px; ry += g_font_mono.line_height; continue; }
+            if (c < 0x20 || c > 0x7E) c = '.';
+            char s[2] = { c, '\0' };
+            int adv = gfx_text_measure(s, &g_font_mono);
+            if (cur_x + adv > cx + cw - pad - 14) { cur_x = px; ry += g_font_mono.line_height; }
+            gfx_text(cur_x, ry, s, OG_TEXT, &g_font_mono);
+            cur_x += adv;
+        }
+    }
+}
+
+static void viewer_click(win_t *w, int rx, int ry, int button) {
+    (void)w; (void)button;
+    int pad = 14;
+    if (ry >= pad && ry < pad + 24) {
+        if (rx >= pad && rx < pad + 76) viewer_next();
+        else if (rx >= pad + 84 && rx < pad + 170) g_view_hex = !g_view_hex;
+    }
+}
+
+/* ==========================================================================
+ * APP 14: Nyx Backup (Config Snapshot & Restore inside /etc/backup/)
+ * ========================================================================== */
+
+static char g_bak_msg[72] = "Ready.";
+
+static void backup_draw(win_t *w, int cx, int cy, int cw, int ch) {
+    (void)w; (void)ch;
+    uint32_t acc_glow = og_accent_glow();
+    int pad = 18;
+    char tmp[16];
+    int has_nyx_bak  = (nyxfs_read("/etc/backup/nyx.conf.bak", tmp, sizeof(tmp)) >= 0);
+    int has_user_bak = (nyxfs_read("/etc/backup/user.conf.bak", tmp, sizeof(tmp)) >= 0);
+
+    gfx_text(cx + pad, cy + pad, "NYX BACKUP & SNAPSHOT", acc_glow, &g_font_ui_bold);
+    gfx_text(cx + pad, cy + pad + 22, "Snapshots /etc/nyx.conf & /etc/user.conf into /etc/backup/.", OG_TEXT_MUTED, &g_font_ui);
+
+    gfx_rounded_rect(cx + pad, cy + pad + 56, cw - pad * 2, 74, 8, OG_SURFACE_DARK, 240);
+    gfx_rounded_outline(cx + pad, cy + pad + 56, cw - pad * 2, 74, 8, 0x24242E);
+    gfx_text(cx + pad + 14, cy + pad + 70, "/etc/backup/nyx.conf.bak :", OG_TEXT_MUTED, &g_font_mono);
+    gfx_text(cx + pad + 230, cy + pad + 70, has_nyx_bak ? "PRESENT" : "MISSING",
+             has_nyx_bak ? OG_OK_GREEN : OG_TEXT_DIM, &g_font_mono);
+    gfx_text(cx + pad + 14, cy + pad + 96, "/etc/backup/user.conf.bak:", OG_TEXT_MUTED, &g_font_mono);
+    gfx_text(cx + pad + 230, cy + pad + 96, has_user_bak ? "PRESENT" : "MISSING",
+             has_user_bak ? OG_OK_GREEN : OG_TEXT_DIM, &g_font_mono);
+
+    draw_btn(cx + pad, cy + pad + 148, 154, 32, "Create Snapshot", 1);
+    draw_btn(cx + pad + 168, cy + pad + 148, 154, 32, "Restore Snapshot", 0);
+    gfx_text(cx + pad, cy + pad + 196, g_bak_msg, OG_OK_GREEN, &g_font_ui_bold);
+}
+
+static void backup_click(win_t *w, int rx, int ry, int button) {
+    (void)w; (void)button;
+    int pad = 18;
+    if (ry >= pad + 148 && ry < pad + 180) {
+        if (rx >= pad && rx < pad + 154) {
+            int rc = run_config_backup();
+            if (rc == 1) a_copy(g_bak_msg, "Snapshot saved & synced to ATA disk.", sizeof(g_bak_msg));
+            else if (rc == 2) a_copy(g_bak_msg, "Snapshot saved in RAM disk.", sizeof(g_bak_msg));
+            else a_copy(g_bak_msg, "Backup failed.", sizeof(g_bak_msg));
+        } else if (rx >= pad + 168 && rx < pad + 322) {
+            char b1[512], b2[256];
+            int ok = 0;
+            int64_t n1 = nyxfs_read("/etc/backup/nyx.conf.bak", b1, sizeof(b1));
+            if (n1 >= 0) ok |= (nyxfs_write("/etc/nyx.conf", b1, (size_t)n1) == 0);
+            int64_t n2 = nyxfs_read("/etc/backup/user.conf.bak", b2, sizeof(b2));
+            if (n2 >= 0) ok |= (nyxfs_write("/etc/user.conf", b2, (size_t)n2) == 0);
+            if (ok) {
+                config_load();
+                if (ata_is_present() && !config_get()->live_mode) (void)nyxfs_sync();
+                a_copy(g_bak_msg, "Restored & reloaded config!", sizeof(g_bak_msg));
+            } else {
+                a_copy(g_bak_msg, "No backup snapshot found.", sizeof(g_bak_msg));
+            }
+        }
+    }
+}
+
 /* --------------------------------------------------------------------------
- * Register all 12 native Obsidian Glass 2.5 apps
+ * Register all 15 native Obsidian Glass 2.5 apps
  * -------------------------------------------------------------------------- */
 
 void apps_create_all(void) {
     term_clear();
-    term_append_str("  Nyx OS v3.1 - Live ISO + OOBE + Obsidian Glass 2.5\n");
-    term_append_str("  Try: setup | apps | disk-status | hwinfo | mkdir /home/user/test | curl http://example.com\n");
+    term_append_str("  Nyx OS v3.2 - Boot Splash + Snapping + Settings Hub + 15 Apps\n");
+    term_append_str("  Try: Alt+Left/Right snap | Click top-right pills for Control Center | Apps drawer\n");
     term_append_str("  Keys: Alt+Tab, Ctrl+T Term, Ctrl+F Files, Ctrl+W Web, Ctrl+E Pad, Ctrl+Q Close\n\n");
 
     audit_clear();
@@ -1570,19 +1999,22 @@ void apps_create_all(void) {
     int term_x = (sw - term_w) / 2;
     int term_y = (sh - term_h) / 2 - 14;
 
-    /* 0..7 appear directly on the Dock; 0..11 all appear in the Apps Launcher */
+    /* 0..7 on Dock; 0..14 all in Apps Launcher */
     win_t *w_term  = wm_create_window("Terminal", term_x, term_y, term_w, term_h, 1, 460, 260, term_draw, 0, term_key, 0);
     win_t *w_files = wm_create_window("Files - NyxFS", 160, 100, 780, 446, 1, 560, 300, files_draw, files_click, 0, 0);
     win_t *w_mon   = wm_create_window("Privacy & Tasks", 220, 88, 720, 480, 0, 0, 0, monitor_draw, monitor_click, 0, 0);
     win_t *w_web   = wm_create_window("Nyx Web", 190, 96, 760, 480, 1, 520, 280, web_draw, web_click, web_key, 0);
     win_t *w_pad   = wm_create_window("Nyx Pad", 280, 118, 640, 410, 1, 440, 260, pad_draw, pad_click, pad_key, 0);
     win_t *w_calc  = wm_create_window("Nyx Calc", 492, 160, 296, 366, 0, 0, 0, calc_draw, calc_click, 0, 0);
-    win_t *w_set   = wm_create_window("Settings", 330, 100, 560, 446, 0, 0, 0, settings_draw, settings_click, 0, 0);
+    win_t *w_set   = wm_create_window("Settings", 270, 96, 720, 430, 0, 0, 0, settings_draw, settings_click, settings_key, 0);
     win_t *w_about = wm_create_window("About Nyx", 370, 130, 540, 360, 0, 0, 0, about_draw, 0, 0, 0);
     win_t *w_smon  = wm_create_window("Nyx Monitor", 260, 110, 560, 390, 0, 0, 0, sysmon_draw, 0, 0, 0);
     win_t *w_clk   = wm_create_window("Nyx Clock", 410, 140, 420, 330, 0, 0, 0, clock_draw, clock_click, 0, 0);
     win_t *w_draw  = wm_create_window("Nyx Draw", 360, 126, 452, 340, 0, 0, 0, draw_app_render, draw_app_click, 0, 0);
     win_t *w_pkg   = wm_create_window("Nyx Pkg", 300, 130, 580, 310, 0, 0, 0, pkg_draw, pkg_click, 0, 0);
+    win_t *w_vault = wm_create_window("Nyx Vault", 310, 120, 540, 350, 0, 0, 0, vault_draw, vault_click, vault_key, 0);
+    win_t *w_view  = wm_create_window("Nyx Viewer", 250, 108, 660, 390, 1, 460, 260, viewer_draw, viewer_click, 0, 0);
+    win_t *w_bak   = wm_create_window("Nyx Backup", 350, 140, 480, 290, 0, 0, 0, backup_draw, backup_click, 0, 0);
 
     if (w_term)  wm_set_window_meta(w_term->id,  "Ctrl+T", "CAP_ADMIN",   0);
     if (w_files) wm_set_window_meta(w_files->id, "Ctrl+F", "CAP_FS_RW",   0);
@@ -1596,6 +2028,9 @@ void apps_create_all(void) {
     if (w_clk)   wm_set_window_meta(w_clk->id,   "",       "CAP_CLOCK",   0);
     if (w_draw)  wm_set_window_meta(w_draw->id,  "",       "CAP_NONE",    draw_app_drag);
     if (w_pkg)   wm_set_window_meta(w_pkg->id,   "",       "CAP_FS_READ", 0);
+    if (w_vault) wm_set_window_meta(w_vault->id, "",       "CAP_FS_RW",   0);
+    if (w_view)  wm_set_window_meta(w_view->id,  "",       "CAP_FS_READ", 0);
+    if (w_bak)   wm_set_window_meta(w_bak->id,   "",       "CAP_FS_RW",   0);
 
     if (w_files) w_files->visible = 0;
     if (w_mon)   w_mon->visible   = 0;
@@ -1608,6 +2043,9 @@ void apps_create_all(void) {
     if (w_clk)   w_clk->visible   = 0;
     if (w_draw)  w_draw->visible  = 0;
     if (w_pkg)   w_pkg->visible   = 0;
+    if (w_vault) w_vault->visible = 0;
+    if (w_view)  w_view->visible  = 0;
+    if (w_bak)   w_bak->visible   = 0;
 
     if (w_term) wm_open_or_focus(w_term->id);
 }

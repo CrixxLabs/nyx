@@ -6,7 +6,9 @@
 #include "framebuffer.h"
 #include "idt.h"
 #include "pmm.h"
+#include "heap.h"
 #include "net.h"
+#include "audio.h"
 #include "config.h"
 #include "setup.h"
 #include "shell.h"
@@ -20,6 +22,7 @@ static int    g_top_z                           = 1;
 static int    g_running                         = 0;
 static int    g_dirty                           = 1;
 static int    g_pwr_open                        = 0;
+static int    g_cc_open                         = 0; /* Control Center popover */
 static int    g_launcher_open                   = 0;
 static int    g_locked                          = 0;
 static char   g_lock_input[NYX_PIN_MAX];
@@ -30,6 +33,7 @@ static int    g_lock_on_run                     = 0;
 static int    g_drag_win_id                     = -1;
 static int    g_drag_off_x                      = 0;
 static int    g_drag_off_y                      = 0;
+static int    g_snap_preview                    = 0; /* 0=none, 1=left, 2=right, 3=top(max) */
 static int    g_content_drag_id                 = -1;
 
 static int    g_resize_win_id                   = -1;
@@ -38,17 +42,18 @@ static int    g_resize_start_my                 = 0;
 static int    g_resize_start_w                  = 0;
 static int    g_resize_start_h                  = 0;
 
-/* Track last cursor position for fast zero-flicker cursor-only blits */
 static int    g_last_mx = -1;
 static int    g_last_my = -1;
 
-/* Dock, Launcher & Topbar hit geometry */
+/* Hit geometry */
 static int    g_dock_x = 0, g_dock_y = 0, g_dock_w = 0, g_dock_h = WM_DOCK_H;
 static int    g_apps_btn_w = 56;
 static int    g_cli_x  = 0, g_cli_y  = 5, g_cli_w  = 46, g_cli_h = 22;
 static int    g_pwr_x  = 0, g_pwr_y  = 5, g_pwr_w  = 48, g_pwr_h = 22;
+static int    g_cc_trig_x = 0, g_cc_trig_w = 0;
 static int    g_pm_x   = 0, g_pm_y   = 38, g_pm_w  = 144, g_pm_h = 74;
-static int    g_ln_x   = 0, g_ln_y   = 0, g_ln_w   = 560, g_ln_h = 340;
+static int    g_cc_x   = 0, g_cc_y   = 38, g_cc_w  = 292, g_cc_h = 252;
+static int    g_ln_x   = 0, g_ln_y   = 0,  g_ln_w  = 610, g_ln_h = 408;
 
 static void copy_str(char *dst, const char *src, int max_len) {
     int i = 0;
@@ -94,19 +99,30 @@ static void format_ram_mib(char out[16], uint64_t mib) {
     out[k]   = '\0';
 }
 
+static void draw_mini_bar(int x, int y, int w, int h, uint64_t used, uint64_t total) {
+    gfx_rounded_rect(x, y, w, h, h / 2, 0x1E1E28, 255);
+    if (total == 0) return;
+    int fill = (int)((used * (uint64_t)w) / total);
+    if (fill < h && used > 0) fill = h;
+    if (fill > w) fill = w;
+    if (fill > 0) gfx_rounded_rect(x, y, fill, h, h / 2, og_accent_glow(), 255);
+}
+
 void wm_init(struct limine_framebuffer *fb) {
-    g_fb             = fb;
-    g_win_count      = 0;
-    g_apps_created   = 0;
-    g_top_z          = 1;
-    g_drag_win_id    = -1;
-    g_resize_win_id  = -1;
+    g_fb              = fb;
+    g_win_count       = 0;
+    g_apps_created    = 0;
+    g_top_z           = 1;
+    g_drag_win_id     = -1;
+    g_resize_win_id   = -1;
     g_content_drag_id = -1;
-    g_pwr_open       = 0;
-    g_launcher_open  = 0;
-    g_locked         = 0;
-    g_lock_input[0]  = '\0';
-    g_lock_err       = 0;
+    g_snap_preview    = 0;
+    g_pwr_open        = 0;
+    g_cc_open         = 0;
+    g_launcher_open   = 0;
+    g_locked          = 0;
+    g_lock_input[0]   = '\0';
+    g_lock_err        = 0;
 
     for (int i = 0; i < WM_MAX_WINDOWS; i++) {
         g_windows[i].id           = i;
@@ -134,6 +150,7 @@ void wm_lock_screen(void) {
     g_lock_input[0] = '\0';
     g_lock_err      = 0;
     g_pwr_open      = 0;
+    g_cc_open       = 0;
     g_launcher_open = 0;
     g_locked        = 1;
     g_lock_on_run   = 1;
@@ -143,6 +160,7 @@ void wm_lock_screen(void) {
 void wm_open_setup(void) {
     g_launcher_open     = 0;
     g_pwr_open          = 0;
+    g_cc_open           = 0;
     g_open_setup_on_run = 1;
     setup_start();
     g_dirty = 1;
@@ -163,6 +181,7 @@ void wm_open_or_focus(int win_id) {
     g_windows[win_id].visible   = 1;
     g_windows[win_id].minimized = 0;
     g_launcher_open = 0;
+    g_cc_open       = 0;
     set_focus(win_id);
 }
 
@@ -208,26 +227,48 @@ static void close_focused_window(void) {
     }
 }
 
+static void snap_window(win_t *w, int mode) {
+    if (!w) return;
+    int sw = gfx_width();
+    int usable_h = gfx_height() - WM_TOPBAR_H - WM_DOCK_H - WM_DOCK_MARGIN - 16;
+    if (mode == 3) {
+        if (!w->maximized) {
+            w->saved_x = w->x; w->saved_y = w->y;
+            w->saved_w = w->w; w->saved_h = w->h;
+        }
+        w->x = 8;
+        w->y = WM_TOPBAR_H + 6;
+        w->w = sw - 16;
+        w->h = usable_h;
+        w->maximized = 1;
+    } else if (mode == 1) {
+        w->x = 6;
+        w->y = WM_TOPBAR_H + 6;
+        w->w = sw / 2 - 9;
+        w->h = usable_h;
+        w->maximized = 0;
+    } else if (mode == 2) {
+        w->x = sw / 2 + 3;
+        w->y = WM_TOPBAR_H + 6;
+        w->w = sw / 2 - 9;
+        w->h = usable_h;
+        w->maximized = 0;
+    }
+    g_dirty = 1;
+}
+
 static void toggle_maximize(win_t *w) {
     if (!w->resizable) return;
     if (!w->maximized) {
-        w->saved_x = w->x;
-        w->saved_y = w->y;
-        w->saved_w = w->w;
-        w->saved_h = w->h;
-        w->x = 8;
-        w->y = WM_TOPBAR_H + 6;
-        w->w = gfx_width() - 16;
-        w->h = gfx_height() - WM_TOPBAR_H - WM_DOCK_H - WM_DOCK_MARGIN - 16;
-        w->maximized = 1;
+        snap_window(w, 3);
     } else {
         w->x = w->saved_x;
         w->y = w->saved_y;
         w->w = w->saved_w;
         w->h = w->saved_h;
         w->maximized = 0;
+        g_dirty = 1;
     }
-    g_dirty = 1;
 }
 
 win_t *wm_create_window(const char *title, int x, int y, int w, int h,
@@ -240,16 +281,9 @@ win_t *wm_create_window(const char *title, int x, int y, int w, int h,
     win_t *win = &g_windows[id];
     win->id        = id;
     copy_str(win->title, title, (int)sizeof(win->title));
-    win->x         = x;
-    win->y         = y;
-    win->w         = w;
-    win->h         = h;
-    win->saved_x   = x;
-    win->saved_y   = y;
-    win->saved_w   = w;
-    win->saved_h   = h;
-    win->min_w     = min_w;
-    win->min_h     = min_h;
+    win->x         = x; win->y         = y; win->w         = w; win->h         = h;
+    win->saved_x   = x; win->saved_y   = y; win->saved_w   = w; win->saved_h   = h;
+    win->min_w     = min_w; win->min_h = min_h;
     win->resizable = resizable;
     win->maximized = 0;
     win->visible   = 1;
@@ -284,8 +318,7 @@ static win_t *get_focused_window(void) {
 }
 
 static int hit_test_window(int mx, int my) {
-    int best_id = -1;
-    int best_z  = -1;
+    int best_id = -1, best_z = -1;
     for (int i = 0; i < g_win_count; i++) {
         win_t *w = &g_windows[i];
         if (!w->visible || w->minimized) continue;
@@ -300,7 +333,7 @@ static int hit_test_window(int mx, int my) {
 }
 
 /* --------------------------------------------------------------------------
- * Top Bar, Power Menu, App Launcher & Floating Dock
+ * Top Bar, Control Center, Power Menu, 15-App Launcher & Dock
  * -------------------------------------------------------------------------- */
 
 static void draw_topbar(int mx, int my) {
@@ -315,7 +348,7 @@ static void draw_topbar(int mx, int my) {
 
     gfx_circle_aa(18, 16, 4, acc, 255);
     gfx_text(30, 8, "NYX", acc_glow, &g_font_ui_bold);
-    gfx_text(68, 8, "v3.1  Obsidian Glass 2.5", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text(68, 8, "v3.2  Obsidian Glass 2.5", OG_TEXT_MUTED, &g_font_ui);
 
     win_t *fw = get_focused_window();
     if (fw) {
@@ -323,10 +356,7 @@ static void draw_topbar(int mx, int my) {
         gfx_text((sw - tw) / 2, 8, fw->title, OG_TEXT, &g_font_ui_bold);
     }
 
-    g_pwr_x = sw - 58;
-    g_pwr_y = 5;
-    g_pwr_w = 46;
-    g_pwr_h = 22;
+    g_pwr_x = sw - 58; g_pwr_y = 5; g_pwr_w = 46; g_pwr_h = 22;
     int hover_pwr = (mx >= g_pwr_x && mx < g_pwr_x + g_pwr_w &&
                      my >= g_pwr_y && my < g_pwr_y + g_pwr_h);
     gfx_rounded_rect(g_pwr_x, g_pwr_y, g_pwr_w, g_pwr_h, 6,
@@ -335,10 +365,7 @@ static void draw_topbar(int mx, int my) {
     int pw_tw = gfx_text_measure("PWR", &g_font_ui_bold);
     gfx_text(g_pwr_x + (g_pwr_w - pw_tw) / 2, 8, "PWR", OG_TEXT, &g_font_ui_bold);
 
-    g_cli_x = g_pwr_x - 52;
-    g_cli_y = 5;
-    g_cli_w = 44;
-    g_cli_h = 22;
+    g_cli_x = g_pwr_x - 52; g_cli_y = 5; g_cli_w = 44; g_cli_h = 22;
     int hover_cli = (mx >= g_cli_x && mx < g_cli_x + g_cli_w &&
                      my >= g_cli_y && my < g_cli_y + g_cli_h);
     gfx_rounded_rect(g_cli_x, g_cli_y, g_cli_w, g_cli_h, 6,
@@ -350,24 +377,34 @@ static void draw_topbar(int mx, int my) {
     char clk[6];
     format_clock(clk, pit_get_ticks() / PIT_TARGET_HZ);
     int clk_w = gfx_text_measure(clk, &g_font_ui_bold);
-    int clk_x = g_cli_x - clk_w - 16;
-    gfx_text(clk_x, 8, clk, OG_TEXT, &g_font_ui_bold);
+    int clk_x = g_cli_x - clk_w - 14;
 
     char ram[16];
     format_ram_mib(ram, pmm_get_free_bytes() / (1024 * 1024));
     int ram_w = gfx_text_measure(ram, &g_font_ui);
-    int ram_x = clk_x - ram_w - 16;
-    gfx_text(ram_x, 8, ram, OG_TEXT_MUTED, &g_font_ui);
+    int ram_x = clk_x - ram_w - 14;
 
     int caps_w = 64;
-    int caps_x = ram_x - caps_w - 14;
+    int caps_x = ram_x - caps_w - 12;
+
+    int net_w = 56;
+    int net_x = caps_x - net_w - 8;
+
+    /* Unified clickable Control Center trigger pill zone */
+    g_cc_trig_x = net_x - 4;
+    g_cc_trig_w = (g_cli_x - 6) - g_cc_trig_x;
+    if (g_cc_open) {
+        gfx_rounded_rect(g_cc_trig_x, 3, g_cc_trig_w, 26, 7, acc_soft, 160);
+    }
+
+    gfx_text(clk_x, 8, clk, OG_TEXT, &g_font_ui_bold);
+    gfx_text(ram_x, 8, ram, OG_TEXT_MUTED, &g_font_ui);
+
     gfx_rounded_rect(caps_x, 5, caps_w, 22, 6, OG_GREEN_SOFT, 215);
     gfx_rounded_outline(caps_x, 5, caps_w, 22, 6, OG_OK_GREEN);
     gfx_circle_aa(caps_x + 12, 16, 3, OG_OK_GREEN, 255);
     gfx_text(caps_x + 21, 8, "CAPS", OG_OK_GREEN, &g_font_ui_bold);
 
-    int net_w = 56;
-    int net_x = caps_x - net_w - 8;
     if (net_is_up()) {
         gfx_rounded_rect(net_x, 5, net_w, 22, 6, OG_GREEN_SOFT, 215);
         gfx_rounded_outline(net_x, 5, net_w, 22, 6, OG_OK_GREEN);
@@ -379,6 +416,82 @@ static void draw_topbar(int mx, int my) {
         gfx_circle_aa(net_x + 12, 16, 3, OG_TEXT_DIM, 255);
         gfx_text(net_x + 21, 8, "NET", OG_TEXT_MUTED, &g_font_ui);
     }
+}
+
+static void draw_control_center(int mx, int my) {
+    if (!g_cc_open) return;
+
+    uint32_t acc = og_accent();
+    uint32_t acc_glow = og_accent_glow();
+    g_cc_w = 296;
+    g_cc_h = 264;
+    g_cc_x = gfx_width() - g_cc_w - 58;
+    g_cc_y = WM_TOPBAR_H + 6;
+
+    gfx_shadow_rounded(g_cc_x, g_cc_y, g_cc_w, g_cc_h, 12, 10, 140);
+    gfx_blur_rect(g_cc_x, g_cc_y, g_cc_w, g_cc_h, 5);
+    gfx_rounded_rect(g_cc_x, g_cc_y, g_cc_w, g_cc_h, 12, OG_SURFACE_GLASS, 238);
+    gfx_rounded_outline(g_cc_x, g_cc_y, g_cc_w, g_cc_h, 12, acc);
+
+    gfx_text(g_cc_x + 16, g_cc_y + 12, "CONTROL CENTER", acc_glow, &g_font_ui_bold);
+    gfx_rect_alpha(g_cc_x + 14, g_cc_y + 32, g_cc_w - 28, 1, OG_BORDER_SUBTLE, 200);
+
+    /* Quick toggles: Sound & Lock */
+    int sw_y = g_cc_y + 42;
+    int h_snd = (mx >= g_cc_x + 14 && mx < g_cc_x + 142 && my >= sw_y && my < sw_y + 30);
+    gfx_rounded_rect(g_cc_x + 14, sw_y, 128, 30, 7,
+                     audio_is_enabled() ? OG_GREEN_SOFT : (h_snd ? OG_SURFACE_HOVER : OG_SURFACE_DARK), 240);
+    gfx_rounded_outline(g_cc_x + 14, sw_y, 128, 30, 7, audio_is_enabled() ? OG_OK_GREEN : OG_BORDER_SUBTLE);
+    gfx_text(g_cc_x + 36, sw_y + 7, audio_is_enabled() ? "Sound: ON" : "Sound: OFF",
+             audio_is_enabled() ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui_bold);
+
+    int h_lck = (mx >= g_cc_x + 154 && mx < g_cc_x + 282 && my >= sw_y && my < sw_y + 30);
+    gfx_rounded_rect(g_cc_x + 154, sw_y, 128, 30, 7,
+                     h_lck ? OG_SURFACE_HOVER : OG_SURFACE_DARK, 240);
+    gfx_rounded_outline(g_cc_x + 154, sw_y, 128, 30, 7, config_has_pin() ? acc : OG_BORDER_SUBTLE);
+    gfx_text(g_cc_x + 184, sw_y + 7, config_has_pin() ? "Lock Screen" : "No PIN Set",
+             config_has_pin() ? OG_TEXT : OG_TEXT_DIM, &g_font_ui_bold);
+
+    /* Theme quick row */
+    int ty = sw_y + 42;
+    gfx_text(g_cc_x + 16, ty, "THEME", OG_TEXT_MUTED, &g_font_ui_bold);
+    static const char *const tn[3] = { "Crimson", "Cyan", "Emerald" };
+    static const uint32_t tc[3] = { 0xDC143C, 0x38BDF8, 0x34D399 };
+    for (int i = 0; i < 3; i++) {
+        int bx = g_cc_x + 14 + i * 90;
+        int sel = ((int)gfx_get_theme() == i);
+        gfx_rounded_rect(bx, ty + 18, 84, 24, 6, sel ? OG_SURFACE_HOVER : OG_SURFACE_DARK, 240);
+        gfx_rounded_outline(bx, ty + 18, 84, 24, 6, sel ? tc[i] : OG_BORDER_SUBTLE);
+        gfx_circle_aa(bx + 12, ty + 30, 4, tc[i], 255);
+        gfx_text(bx + 22, ty + 23, tn[i], OG_TEXT, &g_font_ui);
+    }
+
+    /* Wallpaper quick 2x2 */
+    int wy = ty + 52;
+    gfx_text(g_cc_x + 16, wy, "WALLPAPER", OG_TEXT_MUTED, &g_font_ui_bold);
+    static const char *const wn[4] = { "Glow", "Aurora", "Grid", "Carbon" };
+    for (int i = 0; i < 4; i++) {
+        int bx = g_cc_x + 14 + (i % 2) * 136;
+        int by = wy + 18 + (i / 2) * 28;
+        int sel = ((int)gfx_get_wallpaper() == i);
+        gfx_rounded_rect(bx, by, 130, 22, 6, sel ? og_accent_soft() : OG_SURFACE_DARK, 240);
+        gfx_rounded_outline(bx, by, 130, 22, 6, sel ? acc : OG_BORDER_SUBTLE);
+        gfx_text(bx + 12, by + 4, wn[i], sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+    }
+
+    /* Live RAM & Heap meters */
+    int my2 = wy + 80;
+    uint64_t pu = pmm_get_used_bytes(), pt = pmm_get_total_bytes();
+    size_t hu = heap_get_used_bytes(), ht = heap_get_total_bytes();
+    gfx_text(g_cc_x + 16, my2, "RAM", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text_dec(g_cc_x + 236, my2, pu / (1024 * 1024), acc_glow, &g_font_ui_bold);
+    gfx_text(g_cc_x + 258, my2, "MB", OG_TEXT_DIM, &g_font_ui);
+    draw_mini_bar(g_cc_x + 16, my2 + 16, g_cc_w - 32, 6, pu, pt);
+
+    gfx_text(g_cc_x + 16, my2 + 26, "Heap", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text_dec(g_cc_x + 236, my2 + 26, hu / 1024, acc_glow, &g_font_ui_bold);
+    gfx_text(g_cc_x + 258, my2 + 26, "KB", OG_TEXT_DIM, &g_font_ui);
+    draw_mini_bar(g_cc_x + 16, my2 + 42, g_cc_w - 32, 6, hu, ht);
 }
 
 static void draw_power_menu(int mx, int my) {
@@ -429,26 +542,26 @@ static void draw_launcher(int mx, int my) {
     uint32_t acc_glow = og_accent_glow();
     uint32_t acc_soft = og_accent_soft();
 
-    g_ln_w = 590;
-    g_ln_h = 338;
+    g_ln_w = 620;
+    g_ln_h = 408;
     g_ln_x = (gfx_width() - g_ln_w) / 2;
     g_ln_y = g_dock_y - g_ln_h - 10;
 
     gfx_shadow_rounded(g_ln_x, g_ln_y, g_ln_w, g_ln_h, 14, 12, 145);
     gfx_blur_rect(g_ln_x, g_ln_y, g_ln_w, g_ln_h, 5);
-    gfx_rounded_rect(g_ln_x, g_ln_y, g_ln_w, g_ln_h, 14, OG_SURFACE_GLASS, 236);
+    gfx_rounded_rect(g_ln_x, g_ln_y, g_ln_w, g_ln_h, 14, OG_SURFACE_GLASS, 238);
     gfx_rounded_outline(g_ln_x, g_ln_y, g_ln_w, g_ln_h, 14, acc);
 
-    gfx_text(g_ln_x + 20, g_ln_y + 14, "APP LAUNCHER", acc_glow, &g_font_ui_bold);
-    gfx_text(g_ln_x + g_ln_w - 220, g_ln_y + 14, "User: ", OG_TEXT_MUTED, &g_font_ui);
-    gfx_text(g_ln_x + g_ln_w - 180, g_ln_y + 14, config_get()->username, OG_TEXT, &g_font_ui_bold);
+    gfx_text(g_ln_x + 20, g_ln_y + 14, "APP LAUNCHER  (15 APPS)", acc_glow, &g_font_ui_bold);
+    gfx_text(g_ln_x + g_ln_w - 200, g_ln_y + 14, "User:", OG_TEXT_MUTED, &g_font_ui);
+    gfx_text(g_ln_x + g_ln_w - 160, g_ln_y + 14, config_get()->username, OG_TEXT, &g_font_ui_bold);
     gfx_rect_alpha(g_ln_x + 16, g_ln_y + 38, g_ln_w - 32, 1, OG_BORDER_SUBTLE, 200);
 
     int cols = 3;
     int cw = (g_ln_w - 32 - 20) / cols;
-    int ch = 62;
+    int ch = 60;
 
-    for (int i = 0; i < g_win_count && i < 12; i++) {
+    for (int i = 0; i < g_win_count && i < 15; i++) {
         int col = i % cols;
         int row = i / cols;
         int bx = g_ln_x + 16 + col * (cw + 10);
@@ -465,11 +578,11 @@ static void draw_launcher(int mx, int my) {
         if (g_windows[i].cap_badge[0] != '\0') {
             uint32_t bcol = (g_windows[i].cap_badge[4] == 'N' && g_windows[i].cap_badge[5] == 'E')
                             ? acc_glow : OG_OK_GREEN;
-            gfx_text_clipped(bx + 12, by + 34, 118, g_windows[i].cap_badge, bcol, &g_font_mono);
+            gfx_text_clipped(bx + 12, by + 33, 122, g_windows[i].cap_badge, bcol, &g_font_mono);
         }
         if (g_windows[i].shortcut[0] != '\0') {
             int sw = gfx_text_measure(g_windows[i].shortcut, &g_font_mono);
-            gfx_text(bx + cw - sw - 10, by + 34, g_windows[i].shortcut, OG_TEXT_DIM, &g_font_mono);
+            gfx_text(bx + cw - sw - 10, by + 33, g_windows[i].shortcut, OG_TEXT_DIM, &g_font_mono);
         }
     }
 }
@@ -484,7 +597,6 @@ static void draw_dock_icon(int idx, int ix, int iy, int hovered) {
                         hovered ? OG_BORDER_LIGHT : OG_BORDER_SUBTLE);
 
     if (idx == -1) {
-        /* Apps 2x2 grid icon */
         gfx_rounded_rect(ix + 10, iy + 8, 6, 6, 2, acc_glow, 255);
         gfx_rounded_rect(ix + 20, iy + 8, 6, 6, 2, OG_TEXT, 240);
         gfx_rounded_rect(ix + 10, iy + 18, 6, 6, 2, OG_TEXT, 240);
@@ -540,20 +652,18 @@ static void draw_dock(int mx, int my) {
     int count = (g_win_count < 8) ? g_win_count : 8;
     if (count == 0) return;
 
-    int slot_w = 62;
-    int pad_x  = 12;
+    int slot_w = 62, pad_x = 12;
     g_apps_btn_w = 58;
-    g_dock_w   = pad_x + g_apps_btn_w + 8 + count * slot_w + pad_x;
-    g_dock_h   = WM_DOCK_H;
-    g_dock_x   = (gfx_width() - g_dock_w) / 2;
-    g_dock_y   = gfx_height() - g_dock_h - WM_DOCK_MARGIN;
+    g_dock_w = pad_x + g_apps_btn_w + 8 + count * slot_w + pad_x;
+    g_dock_h = WM_DOCK_H;
+    g_dock_x = (gfx_width() - g_dock_w) / 2;
+    g_dock_y = gfx_height() - g_dock_h - WM_DOCK_MARGIN;
 
     gfx_shadow_rounded(g_dock_x, g_dock_y, g_dock_w, g_dock_h, 16, 10, 115);
     gfx_blur_rect(g_dock_x, g_dock_y, g_dock_w, g_dock_h, 4);
     gfx_rounded_rect(g_dock_x, g_dock_y, g_dock_w, g_dock_h, 16, OG_SURFACE_DARK, 206);
     gfx_rounded_outline(g_dock_x, g_dock_y, g_dock_w, g_dock_h, 16, OG_BORDER_LIGHT);
 
-    /* Apps Drawer trigger */
     int ax = g_dock_x + pad_x;
     int h_apps = (mx >= ax && mx < ax + g_apps_btn_w &&
                   my >= g_dock_y && my < g_dock_y + g_dock_h);
@@ -565,10 +675,12 @@ static void draw_dock(int mx, int my) {
     int alw = gfx_text_measure("Apps", &g_font_ui_bold);
     gfx_text(ax + (g_apps_btn_w - alw) / 2, g_dock_y + 40, "Apps", OG_TEXT, &g_font_ui_bold);
 
-    /* Subtle divider */
     gfx_rect_alpha(ax + g_apps_btn_w + 3, g_dock_y + 12, 1, g_dock_h - 24, OG_BORDER_LIGHT, 150);
 
     int base_x = ax + g_apps_btn_w + 8;
+    int tip_x = -1;
+    const char *tip_str = 0;
+
     for (int i = 0; i < count; i++) {
         int sx = base_x + i * slot_w;
         int ix = sx + (slot_w - 36) / 2;
@@ -579,6 +691,8 @@ static void draw_dock(int mx, int my) {
         if (hovered) {
             gfx_rounded_rect(sx + 4, g_dock_y + 4, slot_w - 8, g_dock_h - 8, 11,
                              og_accent_soft(), 160);
+            tip_x = sx + slot_w / 2;
+            tip_str = g_windows[i].title;
         }
 
         draw_dock_icon(i, ix, iy, hovered);
@@ -594,18 +708,39 @@ static void draw_dock(int mx, int my) {
                              active ? og_accent_glow() : OG_TEXT_DIM, 255);
         }
     }
+
+    /* macOS-style dock hover tooltip */
+    if (tip_str && !g_launcher_open && !setup_is_active()) {
+        int tw = gfx_text_measure(tip_str, &g_font_ui_bold) + 18;
+        int tx = tip_x - tw / 2;
+        int ty = g_dock_y - 28;
+        gfx_rounded_rect(tx, ty, tw, 22, 6, OG_SURFACE_GLASS, 238);
+        gfx_rounded_outline(tx, ty, tw, 22, 6, og_accent());
+        gfx_text(tx + 9, ty + 4, tip_str, OG_TEXT, &g_font_ui_bold);
+    }
 }
 
 /* --------------------------------------------------------------------------
- * Floating Frosted-Glass Window Rendering (-, [], x + Resize Grip)
+ * Floating Frosted-Glass Window + Snap Preview
  * -------------------------------------------------------------------------- */
+
+static void draw_snap_preview(void) {
+    if (g_snap_preview == 0) return;
+    int sw = gfx_width();
+    int usable_h = gfx_height() - WM_TOPBAR_H - WM_DOCK_H - WM_DOCK_MARGIN - 16;
+    int x = 6, y = WM_TOPBAR_H + 6, w = sw / 2 - 9, h = usable_h;
+    if (g_snap_preview == 2) { x = sw / 2 + 3; }
+    else if (g_snap_preview == 3) { x = 8; w = sw - 16; }
+
+    gfx_rounded_rect(x, y, w, h, 12, og_accent(), 42);
+    gfx_rounded_outline(x, y, w, h, 12, og_accent_glow());
+}
 
 static void draw_window(win_t *w, int mx, int my) {
     uint32_t acc      = og_accent();
     uint32_t acc_glow = og_accent_glow();
 
     gfx_shadow_rounded(w->x, w->y, w->w, w->h, 12, 10, w->focused ? 130 : 85);
-
     gfx_blur_rect(w->x, w->y, w->w, WM_TITLEBAR_H, 4);
     gfx_rounded_rect(w->x, w->y, w->w, w->h, 12, OG_SURFACE_GLASS, 232);
 
@@ -618,7 +753,6 @@ static void draw_window(win_t *w, int mx, int my) {
     gfx_text(w->x + 30, w->y + 9, w->title,
              w->focused ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
 
-    /* Minimize ('-') */
     int mbx = w->x + w->w - (w->resizable ? 82 : 56);
     int mby = w->y + 7;
     int hover_min = (mx >= mbx && mx < mbx + 20 && my >= mby && my < mby + 20);
@@ -626,7 +760,6 @@ static void draw_window(win_t *w, int mx, int my) {
                      hover_min ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, 240);
     gfx_rect(mbx + 6, mby + 10, 8, 2, hover_min ? OG_TEXT : OG_TEXT_MUTED);
 
-    /* Maximize/Restore ('[]') on resizable windows */
     if (w->resizable) {
         int xbx = w->x + w->w - 56;
         int xby = w->y + 7;
@@ -636,7 +769,6 @@ static void draw_window(win_t *w, int mx, int my) {
         gfx_rect_outline(xbx + 6, xby + 6, 8, 8, hover_max ? OG_TEXT : OG_TEXT_MUTED);
     }
 
-    /* Close ('X') */
     int bx = w->x + w->w - 30;
     int by = w->y + 7;
     int hover_x = (mx >= bx && mx < bx + 20 && my >= by && my < by + 20);
@@ -682,7 +814,6 @@ static void draw_lock_screen(int mx, int my) {
     int uw = gfx_text_measure(config_get()->username, &g_font_ui_bold);
     gfx_text(cx + (cw - uw) / 2, cy + 62, config_get()->username, OG_TEXT_MUTED, &g_font_ui_bold);
 
-    /* PIN field */
     gfx_rounded_rect(cx + 36, cy + 94, cw - 72, 36, 8, OG_SURFACE_DARK, 245);
     gfx_rounded_outline(cx + 36, cy + 94, cw - 72, 36, 8, g_lock_err ? OG_CRIMSON_GLOW : acc);
 
@@ -719,12 +850,12 @@ static void render_frame(int mx, int my) {
     for (int i = 0; i < n; i++) {
         for (int j = i + 1; j < n; j++) {
             if (g_windows[order[j]].z_order < g_windows[order[i]].z_order) {
-                int tmp = order[i];
-                order[i] = order[j];
-                order[j] = tmp;
+                int tmp = order[i]; order[i] = order[j]; order[j] = tmp;
             }
         }
     }
+
+    draw_snap_preview();
 
     for (int i = 0; i < n; i++) {
         draw_window(&g_windows[order[i]], mx, my);
@@ -733,14 +864,11 @@ static void render_frame(int mx, int my) {
     draw_topbar(mx, my);
     draw_dock(mx, my);
     draw_launcher(mx, my);
+    draw_control_center(mx, my);
     draw_power_menu(mx, my);
 
-    if (setup_is_active()) {
-        setup_draw(mx, my);
-    }
-    if (g_locked) {
-        draw_lock_screen(mx, my);
-    }
+    if (setup_is_active()) setup_draw(mx, my);
+    if (g_locked)          draw_lock_screen(mx, my);
 
     gfx_cursor_draw_cached(mx, my);
     gfx_present();
@@ -768,11 +896,8 @@ static void try_unlock(void) {
 static void handle_mouse_press(int mx, int my) {
     if (g_locked) {
         int sw = gfx_width(), sh = gfx_height();
-        int cw = 360, ch = 220;
-        int cx = (sw - cw) / 2, cy = (sh - ch) / 2;
-        if (mx >= cx + 110 && mx < cx + 250 && my >= cy + 166 && my < cy + 198) {
-            try_unlock();
-        }
+        int cx = (sw - 360) / 2, cy = (sh - 220) / 2;
+        if (mx >= cx + 110 && mx < cx + 250 && my >= cy + 166 && my < cy + 198) try_unlock();
         return;
     }
 
@@ -781,28 +906,59 @@ static void handle_mouse_press(int mx, int my) {
         return;
     }
 
+    if (g_cc_open) {
+        if (mx >= g_cc_x && mx < g_cc_x + g_cc_w &&
+            my >= g_cc_y && my < g_cc_y + g_cc_h) {
+            int sw_y = g_cc_y + 42;
+            if (my >= sw_y && my < sw_y + 30) {
+                if (mx >= g_cc_x + 14 && mx < g_cc_x + 142) {
+                    audio_set_enabled(!audio_is_enabled());
+                    config_get()->sound_enabled = audio_is_enabled();
+                } else if (mx >= g_cc_x + 154 && mx < g_cc_x + 282 && config_has_pin()) {
+                    wm_lock_screen();
+                }
+                g_dirty = 1;
+                return;
+            }
+            int ty = sw_y + 42;
+            if (my >= ty + 18 && my < ty + 42) {
+                for (int i = 0; i < 3; i++) {
+                    int bx = g_cc_x + 14 + i * 90;
+                    if (mx >= bx && mx < bx + 84) {
+                        gfx_set_theme((og_theme_t)i);
+                        config_get()->theme = (og_theme_t)i;
+                        g_dirty = 1;
+                        return;
+                    }
+                }
+            }
+            int wy = ty + 52;
+            for (int i = 0; i < 4; i++) {
+                int bx = g_cc_x + 14 + (i % 2) * 136;
+                int by = wy + 18 + (i / 2) * 28;
+                if (mx >= bx && mx < bx + 130 && my >= by && my < by + 22) {
+                    gfx_set_wallpaper((og_wallpaper_t)i);
+                    config_get()->wallpaper = (og_wallpaper_t)i;
+                    g_dirty = 1;
+                    return;
+                }
+            }
+            return;
+        }
+        g_cc_open = 0;
+    }
+
     if (g_pwr_open) {
         if (mx >= g_pm_x && mx < g_pm_x + g_pm_w &&
             my >= g_pm_y && my < g_pm_y + g_pm_h) {
             int iy = g_pm_y + 8;
             if (config_has_pin()) {
-                if (my >= iy && my < iy + 26) {
-                    wm_lock_screen();
-                    return;
-                }
+                if (my >= iy && my < iy + 26) { wm_lock_screen(); return; }
                 iy += 32;
             }
-            if (my >= iy && my < iy + 26) {
-                g_pwr_open = 0;
-                shell_execute("reboot");
-                return;
-            }
+            if (my >= iy && my < iy + 26) { g_pwr_open = 0; shell_execute("reboot"); return; }
             iy += 32;
-            if (my >= iy && my < iy + 26) {
-                g_pwr_open = 0;
-                shell_execute("halt");
-                return;
-            }
+            if (my >= iy && my < iy + 26) { g_pwr_open = 0; shell_execute("halt"); return; }
             return;
         }
         g_pwr_open = 0;
@@ -811,8 +967,8 @@ static void handle_mouse_press(int mx, int my) {
     if (g_launcher_open) {
         if (mx >= g_ln_x && mx < g_ln_x + g_ln_w &&
             my >= g_ln_y && my < g_ln_y + g_ln_h) {
-            int cols = 3, cw = (g_ln_w - 32 - 20) / cols, ch = 62;
-            for (int i = 0; i < g_win_count && i < 12; i++) {
+            int cols = 3, cw = (g_ln_w - 32 - 20) / cols, ch = 60;
+            for (int i = 0; i < g_win_count && i < 15; i++) {
                 int col = i % cols, row = i / cols;
                 int bx = g_ln_x + 16 + col * (cw + 10);
                 int by = g_ln_y + 50 + row * (ch + 8);
@@ -826,9 +982,19 @@ static void handle_mouse_press(int mx, int my) {
         g_launcher_open = 0;
     }
 
+    /* Top-bar Control Center trigger */
+    if (my >= 0 && my < WM_TOPBAR_H &&
+        mx >= g_cc_trig_x && mx < g_cc_trig_x + g_cc_trig_w) {
+        g_cc_open = !g_cc_open;
+        g_pwr_open = 0;
+        g_dirty = 1;
+        return;
+    }
+
     if (mx >= g_pwr_x && mx < g_pwr_x + g_pwr_w &&
         my >= g_pwr_y && my < g_pwr_y + g_pwr_h) {
         g_pwr_open = !g_pwr_open;
+        g_cc_open = 0;
         g_dirty = 1;
         return;
     }
@@ -841,22 +1007,18 @@ static void handle_mouse_press(int mx, int my) {
 
     if (my >= g_dock_y && my < g_dock_y + g_dock_h &&
         mx >= g_dock_x && mx < g_dock_x + g_dock_w) {
-        int pad_x = 12;
-        int ax = g_dock_x + pad_x;
+        int pad_x = 12, ax = g_dock_x + pad_x;
         if (mx >= ax && mx < ax + g_apps_btn_w) {
             g_launcher_open = !g_launcher_open;
             g_dirty = 1;
             return;
         }
-        int base_x = ax + g_apps_btn_w + 8;
-        int slot_w = 62;
-        int rel_x  = mx - base_x;
-        int count  = (g_win_count < 8) ? g_win_count : 8;
+        int base_x = ax + g_apps_btn_w + 8, slot_w = 62;
+        int rel_x = mx - base_x;
+        int count = (g_win_count < 8) ? g_win_count : 8;
         if (rel_x >= 0) {
             int idx = rel_x / slot_w;
-            if (idx >= 0 && idx < count) {
-                wm_open_or_focus(idx);
-            }
+            if (idx >= 0 && idx < count) wm_open_or_focus(idx);
         }
         return;
     }
@@ -867,51 +1029,39 @@ static void handle_mouse_press(int mx, int my) {
     win_t *w = &g_windows[hit];
     set_focus(hit);
 
-    /* Minimize ('-') */
     int mbx = w->x + w->w - (w->resizable ? 82 : 56);
     int mby = w->y + 7;
     if (mx >= mbx && mx < mbx + 20 && my >= mby && my < mby + 20) {
-        w->minimized = 1;
-        w->focused   = 0;
+        w->minimized = 1; w->focused = 0;
         promote_next_visible();
         g_dirty = 1;
         return;
     }
 
-    /* Maximize ('[]') */
     if (w->resizable) {
-        int xbx = w->x + w->w - 56;
-        int xby = w->y + 7;
+        int xbx = w->x + w->w - 56, xby = w->y + 7;
         if (mx >= xbx && mx < xbx + 20 && my >= xby && my < xby + 20) {
             toggle_maximize(w);
             return;
         }
     }
 
-    /* Close ('X') */
-    int bx = w->x + w->w - 30;
-    int by = w->y + 7;
+    int bx = w->x + w->w - 30, by = w->y + 7;
     if (mx >= bx && mx < bx + 20 && my >= by && my < by + 20) {
-        w->visible   = 0;
-        w->minimized = 0;
-        w->focused   = 0;
+        w->visible = 0; w->minimized = 0; w->focused = 0;
         promote_next_visible();
         g_dirty = 1;
         return;
     }
 
-    /* Resize grip */
     if (w->resizable && !w->maximized &&
         mx >= w->x + w->w - 18 && my >= w->y + w->h - 18) {
         g_resize_win_id   = hit;
-        g_resize_start_mx = mx;
-        g_resize_start_my = my;
-        g_resize_start_w  = w->w;
-        g_resize_start_h  = w->h;
+        g_resize_start_mx = mx; g_resize_start_my = my;
+        g_resize_start_w  = w->w; g_resize_start_h = w->h;
         return;
     }
 
-    /* Titlebar drag */
     if (my >= w->y && my < w->y + WM_TITLEBAR_H) {
         if (!w->maximized) {
             g_drag_win_id = hit;
@@ -921,15 +1071,9 @@ static void handle_mouse_press(int mx, int my) {
         return;
     }
 
-    int rx = mx - (w->x + 1);
-    int ry = my - (w->y + WM_TITLEBAR_H);
-    if (w->click_fn) {
-        w->click_fn(w, rx, ry, 0);
-        g_dirty = 1;
-    }
-    if (w->drag_fn) {
-        g_content_drag_id = hit;
-    }
+    int rx = mx - (w->x + 1), ry = my - (w->y + WM_TITLEBAR_H);
+    if (w->click_fn) { w->click_fn(w, rx, ry, 0); g_dirty = 1; }
+    if (w->drag_fn)  { g_content_drag_id = hit; }
 }
 
 void wm_run(void) {
@@ -960,7 +1104,9 @@ void wm_run(void) {
     g_drag_win_id     = -1;
     g_resize_win_id   = -1;
     g_content_drag_id = -1;
+    g_snap_preview    = 0;
     g_pwr_open        = 0;
+    g_cc_open         = 0;
     g_launcher_open   = 0;
     g_running         = 1;
     g_dirty           = 1;
@@ -979,9 +1125,13 @@ void wm_run(void) {
         }
 
         if (ms.left_released) {
+            if (g_drag_win_id >= 0 && g_snap_preview != 0) {
+                snap_window(&g_windows[g_drag_win_id], g_snap_preview);
+            }
             g_drag_win_id     = -1;
             g_resize_win_id   = -1;
             g_content_drag_id = -1;
+            g_snap_preview    = 0;
         }
 
         if (g_resize_win_id >= 0 && ms.left && ms.moved) {
@@ -994,8 +1144,7 @@ void wm_run(void) {
             if (nh < rw->min_h) nh = rw->min_h;
             if (nw > max_w) nw = max_w;
             if (nh > max_h) nh = max_h;
-            rw->w = nw;
-            rw->h = nh;
+            rw->w = nw; rw->h = nh;
             g_dirty = 1;
         } else if (g_drag_win_id >= 0 && ms.left && ms.moved) {
             win_t *dw = &g_windows[g_drag_win_id];
@@ -1005,8 +1154,13 @@ void wm_run(void) {
             if (ny < WM_TOPBAR_H) ny = WM_TOPBAR_H;
             if (nx > gfx_width() - 80) nx = gfx_width() - 80;
             if (ny > gfx_height() - WM_DOCK_H - 42) ny = gfx_height() - WM_DOCK_H - 42;
-            dw->x = nx;
-            dw->y = ny;
+            dw->x = nx; dw->y = ny;
+
+            if (ms.x <= 8) g_snap_preview = 1;
+            else if (ms.x >= gfx_width() - 9) g_snap_preview = 2;
+            else if (ms.y <= WM_TOPBAR_H + 4) g_snap_preview = 3;
+            else g_snap_preview = 0;
+
             g_dirty = 1;
         } else if (g_content_drag_id >= 0 && ms.left && ms.moved) {
             win_t *cw = &g_windows[g_content_drag_id];
@@ -1014,6 +1168,9 @@ void wm_run(void) {
                 cw->drag_fn(cw, ms.x - (cw->x + 1), ms.y - (cw->y + WM_TITLEBAR_H));
                 g_dirty = 1;
             }
+        } else if (ms.moved && ms.y >= g_dock_y && ms.y < g_dock_y + g_dock_h) {
+            /* Update hover tooltips cleanly when cursor crosses the dock */
+            g_dirty = 1;
         }
 
         char key;
@@ -1023,30 +1180,29 @@ void wm_run(void) {
                 if (key == '\n') try_unlock();
                 else if (key == '\b' && len > 0) { g_lock_input[len - 1] = '\0'; g_dirty = 1; }
                 else if (key >= 0x20 && key <= 0x7E && len + 1 < NYX_PIN_MAX) {
-                    g_lock_input[len] = key;
-                    g_lock_input[len + 1] = '\0';
-                    g_lock_err = 0;
-                    g_dirty = 1;
+                    g_lock_input[len] = key; g_lock_input[len + 1] = '\0';
+                    g_lock_err = 0; g_dirty = 1;
                 }
                 continue;
             }
 
             if (setup_is_active()) {
-                if (key == KEY_ESC) {
-                    /* Allow ESC to skip setup smoothly */
-                    setup_handle_key('\n');
-                } else {
-                    setup_handle_key(key);
-                }
+                if (key == KEY_ESC) setup_handle_key('\n');
+                else setup_handle_key(key);
                 continue;
             }
 
             if (key == KEY_ESC) {
-                if (g_pwr_open) { g_pwr_open = 0; g_dirty = 1; }
+                if (g_cc_open) { g_cc_open = 0; g_dirty = 1; }
+                else if (g_pwr_open) { g_pwr_open = 0; g_dirty = 1; }
                 else if (g_launcher_open) { g_launcher_open = 0; g_dirty = 1; }
                 else { g_running = 0; break; }
             } else if (key == KEY_ALT_TAB) {
                 cycle_focus_alt_tab();
+            } else if (key == KEY_ALT_LEFT) {
+                snap_window(get_focused_window(), 1);
+            } else if (key == KEY_ALT_RIGHT) {
+                snap_window(get_focused_window(), 2);
             } else if (key == KEY_CTRL_T) {
                 wm_open_or_focus(0);
             } else if (key == KEY_CTRL_F) {
@@ -1059,10 +1215,7 @@ void wm_run(void) {
                 close_focused_window();
             } else {
                 win_t *fw = get_focused_window();
-                if (fw && fw->key_fn) {
-                    fw->key_fn(fw, key);
-                    g_dirty = 1;
-                }
+                if (fw && fw->key_fn) { fw->key_fn(fw, key); g_dirty = 1; }
             }
         }
 
@@ -1075,7 +1228,6 @@ void wm_run(void) {
         if (g_dirty && g_running) {
             render_frame(ms.x, ms.y);
         } else if (g_running && ms.moved && (ms.x != g_last_mx || ms.y != g_last_my)) {
-            /* Ultra-smooth zero-flicker cursor-only fast blit (skips full redraw!) */
             gfx_cursor_restore_cached(1);
             gfx_cursor_draw_cached(ms.x, ms.y);
             gfx_present_rect(ms.x, ms.y, 12, 16);

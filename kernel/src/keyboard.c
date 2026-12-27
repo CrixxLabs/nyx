@@ -145,13 +145,25 @@ static void keyboard_irq_handler(struct interrupt_frame *frame) {
 
     uint8_t scancode = inb(PS2_DATA_PORT);
 
-    /* Ignore extended 0xE0 prefix sequences for Phase 1 */
+    /* Handle extended 0xE0 prefix sequences (Alt+Left / Alt+Right window snapping) */
     if (scancode == 0xE0) {
         g_extended = 1;
         return;
     }
     if (g_extended) {
         g_extended = 0;
+        if (g_gui_mode && !(scancode & 0x80) && g_alt) {
+            char gch = 0;
+            if (scancode == 0x4B) gch = KEY_ALT_LEFT;
+            else if (scancode == 0x4D) gch = KEY_ALT_RIGHT;
+            if (gch != 0) {
+                size_t next = (g_key_head + 1) % KEY_QUEUE_SIZE;
+                if (next != g_key_tail) {
+                    g_key_queue[g_key_head] = gch;
+                    g_key_head = next;
+                }
+            }
+        }
         return;
     }
 

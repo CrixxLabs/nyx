@@ -62,9 +62,10 @@ void config_init_defaults(void) {
     g_cfg.profile       = PROFILE_STRICT;
     g_cfg.theme         = THEME_CRIMSON;
     g_cfg.wallpaper     = WP_OBSIDIAN_GLOW;
-    g_cfg.sound_enabled = 1;
-    g_cfg.live_mode     = ata_is_present() ? 0 : 1;
-    g_cfg.setup_done    = 0;
+    g_cfg.sound_enabled    = 1;
+    g_cfg.net_gate_enabled = 1;
+    g_cfg.live_mode        = ata_is_present() ? 0 : 1;
+    g_cfg.setup_done       = 0;
 }
 
 void config_load(void) {
@@ -89,6 +90,9 @@ void config_load(void) {
             } else if (c_starts(p, "sound=")) {
                 parse_line_value(p + 6, val, sizeof(val));
                 g_cfg.sound_enabled = (val[0] == 'd') ? 0 : 1;
+            } else if (c_starts(p, "net_gate=")) {
+                parse_line_value(p + 9, val, sizeof(val));
+                g_cfg.net_gate_enabled = (val[0] == '0') ? 0 : 1;
             } else if (c_starts(p, "privacy_profile=")) {
                 parse_line_value(p + 16, val, sizeof(val));
                 if (c_starts(val, "balanced"))       g_cfg.profile = PROFILE_BALANCED;
@@ -146,6 +150,8 @@ int config_save(int sync_to_disk) {
     c_append(cfg, sizeof(cfg), &pos, gfx_wallpaper_name(g_cfg.wallpaper));
     c_append(cfg, sizeof(cfg), &pos, "\nsound=");
     c_append(cfg, sizeof(cfg), &pos, g_cfg.sound_enabled ? "enabled\n" : "disabled\n");
+    c_append(cfg, sizeof(cfg), &pos, "net_gate=");
+    c_append(cfg, sizeof(cfg), &pos, g_cfg.net_gate_enabled ? "1\n" : "0\n");
 
     int ok = (nyxfs_write("/etc/nyx.conf", cfg, pos) == 0);
 

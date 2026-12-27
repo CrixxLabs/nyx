@@ -20,7 +20,8 @@ typedef struct nyx_config {
     og_theme_t            theme;
     og_wallpaper_t        wallpaper;
     int                   sound_enabled;
-    int                   live_mode;   /* 1 = Try Live (skip persistent disk writes) */
+    int                   net_gate_enabled; /* 1 = CAP_NET enforced/active, 0 = blocked */
+    int                   live_mode;        /* 1 = Try Live (skip persistent disk writes) */
     int                   setup_done;
 } nyx_config_t;
 

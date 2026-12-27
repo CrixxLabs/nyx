@@ -1,13 +1,26 @@
-# Nyx OS — v3.1 (Obsidian Glass 2.5)
+# Nyx OS — v3.2 (Obsidian Glass 2.5)
 
 > **Privacy by Capability. Isolation by Hardware. Speed by Minimalism.**
 > A standalone, bare-metal, 64-bit, privacy-first operating system engineered from scratch in C and x86_64 Assembly on the Limine boot protocol by **CrixxLabs**.
 
-**`x86_64 Bare Metal`** · **`Live ISO + Ramdisk`** · **`Guided Privacy-First OOBE`** · **`Ring 3 CR3 Isolation`** · **`253K Kernel ELF`** · **`4.2M Hybrid ISO`** · **`Obsidian Glass 2.5`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
+**`x86_64 Bare Metal`** · **`Boot Splash`** · **`Window Snapping`** · **`Control Center`** · **`Unified Settings Hub`** · **`15 Native Apps`** · **`271K Kernel ELF`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
 
 ---
 
-## What's New in `v3.1` — First-Level Standalone OS
+## What's New in `v3.2` — Boot Splash, Fluid Ergonomics & Security Essentials
+
+- **Obsidian Glass Boot Splash (`splash.c`)**: Centered glowing **NYX** diamond emblem on pure `#08080C` with an animated progress bar and stage captions (`Initializing paging...`, `Starting capability core...`, `Mounting NyxFS...`, `Launching Obsidian Glass...`), ~1.1s total, cleanly skipped in **Safe Mode / CLI** boot.
+- **macOS + Windows UI Fluidity & Control Center (`wm.c`, `keyboard.c`)**:
+  - **Window Snapping**: Drag a window to the left/right screen edge (or press `Alt+Left` / `Alt+Right`) to snap cleanly to 50% half-screen with a translucent live preview; drag to top edge to maximize (respecting the top bar and dock).
+  - **Dock Hover Tooltips**: Frosted pill tooltips showing full window titles on hover alongside active indicator bars.
+  - **Top-Right Control Center Popover**: Click the `NET`/`CAPS`/RAM/clock cluster for quick toggles (**Sound**, **Lock Screen**, **Theme**, **Wallpaper**) plus live **RAM/Heap** bars.
+- **Unified Settings Hub (2-Column, 7 Sidebar Tabs)**: Clean macOS/Windows-style layout (`System & Display`, `Account & Lock`, `Privacy & Caps`, `Network`, `Sound`, `Storage & Recovery`, `About`) with a persistent **`Save All Settings`** bar.
+- **Security-First Essential Apps (Completing the 15-App Suite)**:
+  - **Nyx Vault** (`CAP_FS_RW`, zero network): Offline PIN-gated secret notes persisted to `/etc/vault.dat` using a keyed XOR stream cipher *(full AES-GCM planned for `v4.0`)*.
+  - **Nyx Viewer** (`CAP_FS_READ`): Read-only text & hex-dump file inspector across `NyxFS`.
+  - **Nyx Backup** (`CAP_FS_RW`): One-click snapshot & restore of `/etc/nyx.conf` and `/etc/user.conf` inside `/etc/backup/`.
+
+## What Shipped in `v3.1` — Standalone Live ISO & OOBE
 
 - **Standalone Live ISO + Ramdisk Fallback**: Boots straight into the full desktop even with **zero ATA hard disk attached**, automatically mounting a seeded in-memory ramdisk (`/etc/nyx.conf`, `/etc/motd`, `/home/user/readme.txt`, `/bin/*.elf`).
 - **Limine BIOS + UEFI Boot Menu**: Choose `Boot Nyx OS v3.1 (Obsidian Glass 2.5)` or `Boot Nyx OS v3.1 (Safe Mode / CLI)` (`cmdline: safe-cli`).
@@ -48,12 +61,12 @@
 
 ---
 
-## Target Hardware & Footprint Invariants (`v3.1`)
+## Target Hardware & Footprint Invariants (`v3.2`)
 
 | Artifact / Runtime Telemetry | Measured Value | Engineering Target |
 | :--- | :--- | :--- |
-| Kernel ELF (`build/nyx.elf`) | **`253K`** | Minimal freestanding higher-half ELF |
-| Bootable ISO (`build/nyx.iso`) | **`4.2M`** (`2140` sectors) | Compact hybrid BIOS + UEFI Live ISO |
+| Kernel ELF (`build/nyx.elf`) | **`271K`** | Minimal freestanding higher-half ELF |
+| Bootable ISO (`build/nyx.iso`) | **`4.2M`** (`2149` sectors) | Compact hybrid BIOS + UEFI Live ISO |
 | Persistent Disk (`build/nyx_disk.img`) | **`8.0M`** (raw ATA IDE) | Survives reboots (`NYXFS001` @ LBA `2048+`) |
 | `build/user/hello.elf` | **`9.6K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/sysstat.elf` | **`9.5K`** | Static freestanding Ring 3 C binary (`libnyx`) |
@@ -93,7 +106,7 @@
 
 ---
 
-## Native App Suite (`v3.1` — 12 Apps)
+## Native App Suite (`v3.2` — 15 Apps)
 
 | # | App | Shortcut | Capability Badge | Summary |
 | :-: | :--- | :---: | :---: | :--- |
@@ -103,12 +116,22 @@
 | 3 | **Nyx Web** | `Ctrl+W` | `CAP_NET` | Back, Reload, Go, auto-`http://`, HTML-to-text reader |
 | 4 | **Nyx Pad** | `Ctrl+E` | `CAP_FS_RW` | New, Open, Save (persists to `NYXFS001`), line/byte count |
 | 5 | **Nyx Calc** | Dock | `CAP_NONE` | Offline integer calculator (`+ - * / C Backspace`) |
-| 6 | **Settings** | Dock | `CAP_FS_RW` | Themes, 4 wallpapers, audio, privacy policy, user/PIN, OOBE reset |
-| 7 | **About Nyx** | Dock | `CAP_NONE` | `v3.1` telemetry card (disk mode, RAM/Heap bars, CPUID, E1000) |
+| 6 | **Settings** | Dock | `CAP_FS_RW` | 7-tab Unified Hub + persistent **Save All Settings** bar |
+| 7 | **About Nyx** | Dock | `CAP_NONE` | `v3.2` telemetry card (disk mode, RAM/Heap bars, CPUID, E1000) |
 | 8 | **Nyx Monitor** | Apps | `CAP_CLOCK` | Live RAM/Heap bars, uptime, disk mode, active task list |
 | 9 | **Nyx Clock** | Apps | `CAP_CLOCK` | Live uptime clock, Stopwatch (Start/Pause/Reset), Timer + beep |
 | 10 | **Nyx Draw** | Apps | `CAP_NONE` | Smooth 32bpp pixel sketch canvas with 5 color swatches |
 | 11 | **Nyx Pkg** | Apps | `CAP_FS_READ` | Offline manager for bundled `/bin/*.elf` Ring 3 packages |
+| 12 | **Nyx Vault** | Apps | `CAP_FS_RW` | Offline PIN-gated secret notes (XOR cipher; AES-GCM in `v4.0`) |
+| 13 | **Nyx Viewer** | Apps | `CAP_FS_READ` | Read-only Text / Hex-dump file inspector for `NyxFS` |
+| 14 | **Nyx Backup** | Apps | `CAP_FS_RW` | Snapshot & restore `/etc/nyx.conf` + `/etc/user.conf` |
+
+### Window Management & Shortcuts
+- `Alt+Left` / `Alt+Right` (or drag to left/right edge) — Snap focused window to 50% half-screen
+- Drag to top edge (or titlebar `[]`) — Maximize / restore window
+- `Alt+Tab` — Cycle visible windows · `Ctrl+T/F/W/E/Q` — Open/focus/close core apps
+- Top-right `NET`/`CAPS`/RAM/clock — Toggle **Control Center** popover
+- `ESC` or `CLI` — Return to text `nyx>` shell · `PWR` — Lock / Reboot / Halt
 
 ---
 

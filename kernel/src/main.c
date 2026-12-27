@@ -19,6 +19,7 @@
 #include "audio.h"
 #include "hw_probe.h"
 #include "config.h"
+#include "splash.h"
 #include "elf.h"
 #include "compositor.h"
 #include "keyboard.h"
@@ -194,7 +195,7 @@ void kmain(void) {
 
     /* 2. Initialize COM1 serial port for instant QEMU debug output */
     serial_init();
-    serial_print("\n=== NYX OS (CrixxLabs/nyx) v3.1 - Live ISO + OOBE + Obsidian 2.5 ===\n");
+    serial_print("\n=== NYX OS (CrixxLabs/nyx) v3.2 - Splash + Snapping + Settings Hub + 15 Apps ===\n");
 
     /* 3. Verify required Limine responses */
     if (!framebuffer_request.response ||
@@ -232,7 +233,7 @@ void kmain(void) {
 
     fb_set_cursor(2, 8);
     fb_set_colors(NYX_COLOR_MUTED, NYX_COLOR_OBSIDIAN);
-    fb_print("CrixxLabs/nyx  |  v3.1  |  Live ISO + OOBE + Glass 2.5\n");
+    fb_print("CrixxLabs/nyx  |  v3.2  |  Splash + Settings Hub + 15 Apps\n");
 
     /* 6. Framebuffer & serial readiness */
     fb_set_cursor(0, 12);
@@ -455,8 +456,10 @@ void kmain(void) {
 
 #if NYX_AUTO_GUI
     if (safe_cli) {
-        serial_print("[OK] Safe Mode / CLI requested via Limine cmdline.\n");
+        serial_print("[OK] Safe Mode / CLI requested via Limine cmdline (splash skipped).\n");
     } else {
+        serial_print("[OK] Showing Obsidian Glass boot splash (~1.1s)...\n");
+        splash_show_sequence(fb);
         serial_print("[OK] Entering Obsidian Glass 2.5 desktop (ESC or CLI returns)...\n");
         wm_run();
     }

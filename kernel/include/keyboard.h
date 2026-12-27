@@ -12,6 +12,8 @@
 #define KEY_CTRL_F   ((char)0x84)
 #define KEY_CTRL_Q   ((char)0x85)
 #define KEY_CTRL_W   ((char)0x86)
+#define KEY_ALT_LEFT ((char)0x87)
+#define KEY_ALT_RIGHT ((char)0x88)
 
 void keyboard_init(void);
 void keyboard_print_prompt(void);
