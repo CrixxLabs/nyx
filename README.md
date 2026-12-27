@@ -1,13 +1,31 @@
-# Nyx OS — v4.2 (Frame Pacing, Measured Smoothness & Cheap Liquid Glass)
+# Nyx OS — v4.2.1 (macOS-Grade Liquid Glass, Launchpad, Control Center, App Store & DNS Fix)
 
 > **Privacy by Capability. Isolation by Hardware. Speed by Minimalism.**
 > A standalone, bare-metal, 64-bit, privacy-first operating system engineered from scratch in C and x86_64 Assembly on the Limine boot protocol by **CrixxLabs**.
 
-**`x86_64 Bare Metal`** · **`5x Faster Compositor`** · **`99% Idle CPU`** · **`WC/PAT Verified`** · **`200 Hz Mouse`** · **`16.16 Springs`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
+**`x86_64 Bare Metal`** · **`macOS-Grade Liquid Glass`** · **`Launchpad & App Store`** · **`5 Procedural Wallpapers`** · **`WC/PAT Verified`** · **`16.16 Springs`** · **`Zero Warnings (-Wall -Wextra -Werror)`**
 
 ---
 
-## What's New in `v4.2` — Frame Pacing, Measured Smoothness & Cheap Liquid Glass
+## What's New in `v4.2.1` — Liquid Glass Desktop Polish, Launchpad, App Store & DNS Fix
+
+- **macOS-Style Menu Bar (`wm.c`, `icons.c`)**:
+  - Unboxed frosted top bar (`gfx_frosted_rect`) using cached quarter-res wallpaper blur.
+  - Left Nyx diamond emblem opens an Apple-style **System Menu** (`About Nyx`, `System Settings...`, `App Store...`, `Lock Screen`, `Safe CLI`, `Restart`, `Shut Down`), paired with bold active app title and muted `File` / `Edit` / `View` dropdowns (hover highlight only on hover/open).
+  - Calm monochrome right icons: subtle Ghost shield (amber glow only when ON), Network signal bars, Search magnifying glass (`Ctrl+Space`), Control Center two-slider toggle, and `HH:MM` clock.
+- **Bento Control Center Popover (`wm.c`)**:
+  - `spring_t` slide-down frosted glass popover with a **2x2 connectivity card** (`Net`, `Ghost`, `Caps`, `CLI`), stacked **Appearance** (`Light` / `Dark` instant toggle) & **Lock Screen** cards, interactive **Glass Intensity** slider (`Subtle` / `Balanced` / `Frosted`), animated **Sound Effects** toggle switch, live free RAM readout, and `System Settings...` link.
+- **Launchpad App Drawer (`launchpad.c`)**:
+  - Full-screen cached quarter-res blurred backdrop (`Super` key or Dock `Apps` button), `spring_t` open/close, spacious 5x3 grid preserving all existing dock icon glyphs, capability dots, search pill, pagination dots, arrow/Enter/Esc navigation, and zero-lag single-tile hover redraw.
+- **Native `Nyx App Store` (`appstore.c`)**:
+  - Local curated offline catalog (zero fake reviews/cloud) with 5 sidebar categories (`Discover`, `Productivity`, `Security`, `Developer`, `Installed`), honest `LOCAL`/`FS`/`NET` badges, working `Get` / `Open` / `Remove`, persisted to `/etc/appstore.conf`, and live sync with Launchpad & Spotlight.
+- **5 Rich Procedural Wallpapers & Customization (`compositor.c`, `apps.c`, `config.c`)**:
+  - `Liquid Sky`, `Sequoia Dusk`, `Obsidian Aurora`, `Sage Glass`, and `Graphite Minimal` cached at full res + quarter-res pre-blurred tile, with live thumbnails in **Settings -> Wallpaper**, **6 Apple-style accent swatches**, **Light/Dark Glass**, **Glass Intensity**, **Corner Style**, and **Dock Size / Magnification** persisted to `/etc/nyx.conf`.
+  - Subtle titlebar capability dots replacing harsh solid red borders on network windows; **Nyx Web** updated with `nyx://home` start page, vector toolbar icons, HTTPS redirect card, and unclipped `NET` badge.
+- **`net_udp_send()` IPv4 Header DNS Fix (`net.c`)**:
+  - Fixed uninitialized stack bytes (`ip->tos`, `ip->flags_frag`, `ip->checksum`) in `net_udp_send()` that caused QEMU SLIRP to drop DNS packets, plus RFC 768 UDP checksum, gateway ARP priming, retries, and CNAME skipping. Verified live: **`dns example.com` -> `104.20.23.154`**.
+
+## What Shipped in `v4.2` — Frame Pacing, Measured Smoothness & Cheap Liquid Glass
 
 - **Non-Blocking Frame-Time Telemetry (`perf.c`, `serial.c`)**:
   - Fixed **`128 x 250 us` histograms** (zero sorting, zero dynamic allocation) tracking composite time, VRAM present time, input-to-present latency, dirty pixels, missed 16.6 ms budgets, and idle CPU %.
@@ -139,12 +157,12 @@
 
 ---
 
-## Target Hardware & Footprint Invariants (`v4.2`)
+## Target Hardware & Footprint Invariants (`v4.2.1`)
 
 | Artifact / Runtime Telemetry | Measured Value | Engineering Target |
 | :--- | :--- | :--- |
-| Kernel ELF (`build/nyx.elf`) | **`355K`** | Minimal freestanding higher-half ELF |
-| Bootable ISO (`build/nyx.iso`) | **`4.3M`** (`2191` sectors) | Compact hybrid BIOS + UEFI Live ISO |
+| Kernel ELF (`build/nyx.elf`) | **`397K`** | Minimal freestanding higher-half ELF |
+| Bootable ISO (`build/nyx.iso`) | **`4.4M`** (`2212` sectors) | Compact hybrid BIOS + UEFI Live ISO |
 | Persistent Disk (`build/nyx_disk.img`) | **`8.0M`** (raw ATA IDE) | Survives reboots (`NYXFS002`, auto-migrates `NYXFS001`) |
 | `build/user/hello.elf` | **`9.6K`** | Static freestanding Ring 3 C binary (`libnyx`) |
 | `build/user/sysstat.elf` | **`9.5K`** | Static freestanding Ring 3 C binary (`libnyx`) |

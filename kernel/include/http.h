@@ -18,6 +18,8 @@ typedef struct http_url {
 typedef struct http_response {
     uint32_t resolved_ip;
     int      status_code;
+    int      redirect_https;
+    char     location[HTTP_MAX_PATH];
     char     status_line[HTTP_MAX_STATUS];
     char     headers_summary[HTTP_MAX_HEADERS];
     size_t   body_len;

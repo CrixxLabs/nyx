@@ -1,6 +1,9 @@
 #include "apps.h"
 #include "wm.h"
 #include "compositor.h"
+#include "icons.h"
+#include "appstore.h"
+#include "keyboard.h"
 #include "font_aa.h"
 #include "framebuffer.h"
 #include "shell.h"
@@ -102,10 +105,17 @@ static int ci_starts(const char *s, const char *p) {
 
 static void draw_btn(int x, int y, int w, int h, const char *lbl, int primary) {
     uint32_t acc = og_accent();
-    gfx_rounded_rect(x, y, w, h, 6, primary ? og_accent_soft() : OG_SURFACE_ELEVATED, 240);
-    gfx_rounded_outline(x, y, w, h, 6, primary ? acc : OG_BORDER_LIGHT);
-    int tw = gfx_text_measure(lbl, &g_font_ui_bold);
-    gfx_text(x + (w - tw) / 2, y + (h - 14) / 2 - 1, lbl, OG_TEXT, &g_font_ui_bold);
+    int r = gfx_radius(7);
+    if (primary) {
+        gfx_rounded_rect(x, y, w, h, r, acc, 255);
+        int tw = gfx_text_measure(lbl, &g_font_ui_bold);
+        gfx_text(x + (w - tw) / 2, y + (h - 14) / 2 - 1, lbl, 0xFFFFFF, &g_font_ui_bold);
+    } else {
+        gfx_rounded_rect(x, y, w, h, r, og_tile_bg(), 255);
+        gfx_rounded_outline(x, y, w, h, r, og_border_strong());
+        int tw = gfx_text_measure(lbl, &g_font_ui_bold);
+        gfx_text(x + (w - tw) / 2, y + (h - 14) / 2 - 1, lbl, og_ink(), &g_font_ui_bold);
+    }
 }
 
 static void draw_bar(int x, int y, int w, int h, uint64_t used, uint64_t total) {
@@ -688,22 +698,58 @@ static void monitor_click(win_t *w, int rx, int ry, int button) {
 #define WEB_BODY_MAX 2048
 #define WEB_OUT_MAX  1024
 
-static char   g_web_url[WEB_URL_MAX]      = "http://example.com";
-static char   g_web_prev_url[WEB_URL_MAX] = "";
-static size_t g_web_url_len               = 18;
-static char   g_web_status[96]            = "Ready. Press Enter or click Go (CAP_NET required).";
+static char   g_web_url[WEB_URL_MAX]       = "nyx://home";
+static char   g_web_hist[6][WEB_URL_MAX];
+static int    g_web_hist_len               = 1;
+static int    g_web_hist_pos               = 0;
+static size_t g_web_url_len                = 10;
+static size_t g_web_cursor                 = 10;
+static char   g_web_status[96]             = "nyx://home  -  Offline start page";
 static char   g_web_rendered[WEB_OUT_MAX];
-static int    g_web_ok                    = 0;
+static char   g_web_https_loc[128];
+static int    g_web_mode                   = 0; /* 0=nyx://home, 1=http page, 2=https card, 3=docs, 4=privacy, 5=error */
+static int    g_web_ok                     = 1;
+
+static void web_trim_url(void) {
+    size_t s = 0;
+    while (g_web_url[s] == ' ' || g_web_url[s] == '\t') s++;
+    size_t e = a_strlen(g_web_url);
+    while (e > s && (g_web_url[e - 1] == ' ' || g_web_url[e - 1] == '\t')) e--;
+    size_t len = e - s;
+    for (size_t i = 0; i < len; i++) g_web_url[i] = g_web_url[s + i];
+    g_web_url[len] = '\0';
+    g_web_url_len = len;
+    if (g_web_cursor > len) g_web_cursor = len;
+}
 
 static void web_normalize_url(void) {
-    if (g_web_url[0] == '\0') return;
-    if (!a_starts(g_web_url, "http://") && !a_starts(g_web_url, "https://")) {
+    web_trim_url();
+    if (g_web_url[0] == '\0') {
+        a_copy(g_web_url, "nyx://home", sizeof(g_web_url));
+        g_web_url_len = g_web_cursor = 10;
+        return;
+    }
+    if (!a_starts(g_web_url, "http://") &&
+        !a_starts(g_web_url, "https://") &&
+        !a_starts(g_web_url, "nyx://")) {
         char tmp[WEB_URL_MAX];
         size_t p = 0; tmp[0] = '\0';
         a_append(tmp, sizeof(tmp), &p, "http://");
         a_append(tmp, sizeof(tmp), &p, g_web_url);
         a_copy(g_web_url, tmp, sizeof(g_web_url));
-        g_web_url_len = a_strlen(g_web_url);
+        g_web_url_len = g_web_cursor = a_strlen(g_web_url);
+    }
+}
+
+static void web_push_hist(const char *url) {
+    if (g_web_hist_len == 0) a_copy(g_web_hist[0], "nyx://home", WEB_URL_MAX);
+    if (g_web_hist_pos < 5) {
+        g_web_hist_pos++;
+        a_copy(g_web_hist[g_web_hist_pos], url, WEB_URL_MAX);
+        g_web_hist_len = g_web_hist_pos + 1;
+    } else {
+        for (int i = 0; i < 5; i++) a_copy(g_web_hist[i], g_web_hist[i + 1], WEB_URL_MAX);
+        a_copy(g_web_hist[5], url, WEB_URL_MAX);
     }
 }
 
@@ -761,130 +807,307 @@ static void web_fetch(int save_history) {
     http_response_t resp;
 
     web_normalize_url();
+    if (save_history) web_push_hist(g_web_url);
+    g_web_https_loc[0] = '\0';
+
+    if (a_streq(g_web_url, "nyx://home")) {
+        g_web_mode = 0; g_web_ok = 1;
+        a_copy(g_web_status, "nyx://home  -  Offline start page", sizeof(g_web_status));
+        return;
+    }
+    if (a_streq(g_web_url, "nyx://docs")) {
+        g_web_mode = 3; g_web_ok = 1;
+        a_copy(g_web_status, "nyx://docs  -  Built-in Nyx OS Guide", sizeof(g_web_status));
+        return;
+    }
+    if (a_streq(g_web_url, "nyx://privacy")) {
+        g_web_mode = 4; g_web_ok = 1;
+        a_copy(g_web_status, "nyx://privacy  -  Zero Telemetry Report", sizeof(g_web_status));
+        return;
+    }
+    if (a_starts(g_web_url, "https://")) {
+        g_web_mode = 2; g_web_ok = 0;
+        a_copy(g_web_https_loc, g_web_url, sizeof(g_web_https_loc));
+        a_copy(g_web_status, "HTTPS/TLS not supported in lightweight Nyx Web", sizeof(g_web_status));
+        return;
+    }
     if (ghost_mode_enabled()) {
-        g_web_ok = 0;
+        g_web_mode = 5; g_web_ok = 0;
         ghost_record_drop();
-        a_copy(g_web_status, "Blocked by Ghost Mode (kill-switch active).", sizeof(g_web_status));
-        g_web_rendered[0] = '\0';
+        a_copy(g_web_status, "Blocked by Ghost Mode (hardware E1000 kill-switch ON)", sizeof(g_web_status));
+        a_copy(g_web_rendered, "Ghost Mode is currently enabled. Outbound HTTP/DNS traffic is blocked at scheduler, syscall, and E1000 driver layers.", sizeof(g_web_rendered));
         return;
     }
     if (!net_is_up()) {
-        g_web_ok = 0;
-        a_copy(g_web_status, "Network offline (no E1000 link).", sizeof(g_web_status));
-        g_web_rendered[0] = '\0';
+        g_web_mode = 5; g_web_ok = 0;
+        a_copy(g_web_status, "Network offline (no E1000 link)", sizeof(g_web_status));
+        a_copy(g_web_rendered, "No Intel E1000 interface is active. Visit nyx://home or nyx://docs offline.", sizeof(g_web_rendered));
         return;
-    }
-    if (save_history && !a_streq(g_web_url, g_web_prev_url)) {
-        a_copy(g_web_prev_url, g_web_url, sizeof(g_web_prev_url));
     }
 
     int rc = http_get(g_web_url, &resp, raw_body, sizeof(raw_body));
-    if (rc == -2) { g_web_ok = 0; a_copy(g_web_status, "HTTPS/TLS not yet supported - use http:// URLs.", sizeof(g_web_status)); g_web_rendered[0] = '\0'; return; }
-    if (rc == -3) { g_web_ok = 0; a_copy(g_web_status, "DNS resolution failed (10.0.2.3:53).", sizeof(g_web_status)); g_web_rendered[0] = '\0'; return; }
-    if (rc == -4) { g_web_ok = 0; a_copy(g_web_status, "TCP connect failed (timeout/reset).", sizeof(g_web_status)); g_web_rendered[0] = '\0'; return; }
-    if (rc != 0)  { g_web_ok = 0; a_copy(g_web_status, "HTTP request failed (CAP_NET or network error).", sizeof(g_web_status)); g_web_rendered[0] = '\0'; return; }
+    if (rc == -2) {
+        g_web_mode = 2; g_web_ok = 0;
+        a_copy(g_web_https_loc, g_web_url, sizeof(g_web_https_loc));
+        a_copy(g_web_status, "HTTPS/TLS not supported (HTTP/1.0 only)", sizeof(g_web_status));
+        return;
+    }
+    if (rc == -3) {
+        g_web_mode = 5; g_web_ok = 0;
+        a_copy(g_web_status, "DNS resolution failed (10.0.2.3:53)", sizeof(g_web_status));
+        a_copy(g_web_rendered, "Could not resolve hostname via QEMU SLIRP DNS (10.0.2.3:53). Check network or try an IPv4 URL.", sizeof(g_web_rendered));
+        return;
+    }
+    if (rc == -4) {
+        g_web_mode = 5; g_web_ok = 0;
+        a_copy(g_web_status, "TCP connect failed (timeout/reset)", sizeof(g_web_status));
+        a_copy(g_web_rendered, "TCP 3-way handshake failed. The remote host may be unreachable or refusing HTTP port 80.", sizeof(g_web_rendered));
+        return;
+    }
+    if (rc != 0) {
+        g_web_mode = 5; g_web_ok = 0;
+        a_copy(g_web_status, "HTTP request failed", sizeof(g_web_status));
+        a_copy(g_web_rendered, "Unable to complete HTTP/1.0 request.", sizeof(g_web_rendered));
+        return;
+    }
+    if (resp.redirect_https) {
+        g_web_mode = 2; g_web_ok = 0;
+        a_copy(g_web_https_loc, resp.location, sizeof(g_web_https_loc));
+        a_copy(g_web_status, "Site redirected to HTTPS (HTTP/1.0 only)", sizeof(g_web_status));
+        return;
+    }
 
-    g_web_ok = 1;
-    size_t sp = 0;
-    g_web_status[0] = '\0';
+    g_web_mode = 1; g_web_ok = 1;
+    size_t sp = 0; g_web_status[0] = '\0';
     a_append(g_web_status, sizeof(g_web_status), &sp, resp.status_line);
-    a_append(g_web_status, sizeof(g_web_status), &sp, "  |  CAP_NET OK  |  ");
+    a_append(g_web_status, sizeof(g_web_status), &sp, "  -  ");
     a_append_dec(g_web_status, sizeof(g_web_status), &sp, (uint64_t)resp.body_len);
-    a_append(g_web_status, sizeof(g_web_status), &sp, " B");
+    a_append(g_web_status, sizeof(g_web_status), &sp, " bytes");
     html_to_text(raw_body, resp.body_len, g_web_rendered, sizeof(g_web_rendered));
 }
 
 static void web_draw(win_t *w, int cx, int cy, int cw, int ch) {
     (void)w;
-    uint32_t acc_glow = og_accent_glow();
-    int pad = 14;
+    uint32_t acc = og_accent();
+    int lt = gfx_is_light();
+    int pad = 12;
+    int r_sm = gfx_radius(8);
 
-    draw_btn(cx + pad, cy + pad, 50, 28, "Back", 0);
-    draw_btn(cx + pad + 56, cy + pad, 60, 28, "Reload", 0);
+    /* Unified Light / Dark window background */
+    gfx_rect(cx, cy, cw, ch, og_window_bg());
 
-    int bar_x = cx + pad + 124;
-    int bar_w = cw - pad * 2 - 124 - 66;
-    gfx_rounded_rect(bar_x, cy + pad, bar_w, 28, 7, OG_SURFACE_DARK, 245);
-    gfx_rounded_outline(bar_x, cy + pad, bar_w, 28, 7, OG_BORDER_LIGHT);
-    gfx_text_clipped(bar_x + 12, cy + pad + 7, bar_w - 24, g_web_url, OG_TEXT, &g_font_mono);
-    int cur_x = bar_x + 12 + gfx_text_measure(g_web_url, &g_font_mono) + 1;
-    if (cur_x + 6 < bar_x + bar_w - 6) {
-        gfx_rounded_rect(cur_x, cy + pad + 8, 2, 13, 1, acc_glow, 240);
+    /* Subtle integrated toolbar strip */
+    gfx_rect(cx, cy, cw, 48, og_pane_bg());
+    gfx_rect_alpha(cx, cy + 47, cw, 1, og_border_col(), 200);
+
+    /* Crisp vector nav buttons: Back / Forward / Reload / Home */
+    int bx = cx + pad, by = cy + 10;
+    for (int i = 0; i < 4; i++) {
+        gfx_rounded_rect(bx, by, 28, 28, r_sm, og_tile_bg(), 255);
+        gfx_rounded_outline(bx, by, 28, 28, r_sm, og_border_col());
+        uint32_t ic = og_ink_muted();
+        if (i == 0)      icon_back(bx + 14, by + 14, (g_web_hist_pos > 0) ? og_ink() : og_ink_dim());
+        else if (i == 1) icon_forward(bx + 14, by + 14, (g_web_hist_pos + 1 < g_web_hist_len) ? og_ink() : og_ink_dim());
+        else if (i == 2) icon_reload(bx + 14, by + 14, ic);
+        else             icon_home(bx + 14, by + 14, ic);
+        bx += 32;
     }
 
-    draw_btn(cx + cw - pad - 58, cy + pad, 58, 28, "Go", 1);
+    /* Soft rounded address bar + non-clipping CAP_NET dot inside */
+    int bar_x = bx + 6;
+    int go_w  = 54;
+    int bar_w = cw - (bar_x - cx) - pad - go_w - 8;
+    gfx_rounded_rect(bar_x, by, bar_w, 28, 14, og_tile_bg(), 255);
+    gfx_rounded_outline(bar_x, by, bar_w, 28, 14, og_border_strong());
 
-    /* Status strip + CAP_NET badge */
-    gfx_text_clipped(cx + pad + 4, cy + pad + 36, cw - pad * 2 - 90,
-                     g_web_status, g_web_ok ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui);
-    gfx_rounded_rect(cx + cw - pad - 76, cy + pad + 34, 76, 18, 5,
-                     net_is_up() ? OG_GREEN_SOFT : OG_SURFACE_ELEVATED, 230);
-    gfx_rounded_outline(cx + cw - pad - 76, cy + pad + 34, 76, 18, 5,
-                        net_is_up() ? OG_OK_GREEN : OG_BORDER_SUBTLE);
-    gfx_text(cx + cw - pad - 66, cy + pad + 36, "CAP_NET",
-             net_is_up() ? OG_OK_GREEN : OG_TEXT_DIM, &g_font_ui_bold);
+    uint32_t st_col = ghost_mode_enabled() ? 0xD97706 : (net_is_up() ? 0x059669 : og_ink_dim());
+    gfx_circle_aa(bar_x + 14, by + 14, 4, st_col, 255);
+    int url_max = bar_w - 92;
+    if (url_max < 80) url_max = 80;
+    gfx_text_clipped(bar_x + 26, by + 7, url_max, g_web_url, og_ink(), &g_font_mono);
 
-    int pane_y = cy + pad + 58;
-    int pane_h = ch - pad * 2 - 58;
-    gfx_rounded_rect(cx + pad, pane_y, cw - pad * 2, pane_h, 8, OG_SURFACE_DARK, 240);
-    gfx_rounded_outline(cx + pad, pane_y, cw - pad * 2, pane_h, 8, 0x24242E);
+    /* Caret at g_web_cursor */
+    char pre[WEB_URL_MAX];
+    size_t cp = (g_web_cursor < WEB_URL_MAX - 1) ? g_web_cursor : (WEB_URL_MAX - 1);
+    for (size_t i = 0; i < cp; i++) pre[i] = g_web_url[i];
+    pre[cp] = '\0';
+    int cur_x = bar_x + 26 + gfx_text_measure(pre, &g_font_mono);
+    if (cur_x < bar_x + 26 + url_max) gfx_rounded_rect(cur_x, by + 7, 2, 14, 1, acc, 255);
 
-    if (g_web_rendered[0] == '\0') {
-        gfx_text(cx + pad + 18, pane_y + 20,
-                 "Enter any URL (http:// auto-added) and click Go to fetch via Nyx TCP/IP.",
-                 OG_TEXT_MUTED, &g_font_ui);
+    /* Compact non-clipped CAP_NET badge inside right end of address bar */
+    const char *nbadge = ghost_mode_enabled() ? "GHOST" : "NET";
+    uint32_t nbg = ghost_mode_enabled() ? (lt ? 0xFEF3C7 : 0x33270A) : (lt ? 0xDCFCE7 : OG_GREEN_SOFT);
+    gfx_rounded_rect(bar_x + bar_w - 54, by + 5, 48, 18, 9, nbg, 255);
+    gfx_text(bar_x + bar_w - 43, by + 7, nbadge, st_col, &g_font_mono);
+
+    draw_btn(cx + cw - pad - go_w, by, go_w, 28, "Go", 1);
+
+    /* Reading canvas */
+    int py0 = cy + 60, ph = ch - 72;
+    int px0 = cx + pad + 4, pw = cw - (pad + 4) * 2;
+    gfx_rounded_rect(px0, py0, pw, ph, r_sm, og_pane_bg(), 255);
+    gfx_rounded_outline(px0, py0, pw, ph, r_sm, og_border_col());
+
+    if (g_web_mode == 0) {
+        /* nyx://home Start Page */
+        gfx_text(px0 + 28, py0 + 26, "Nyx Web", og_ink(), &g_font_display);
+        gfx_text(px0 + 28, py0 + 58, "Minimalist HTTP/1.0 browser  -  zero JS, zero cookies, zero trackers.",
+                 og_ink_muted(), &g_font_ui);
+
+        static const char *const bt[4] = { "example.com", "info.cern.ch", "nyx://docs", "nyx://privacy" };
+        static const char *const bs[4] = { "IANA test page (HTTP)", "First web page (1991)", "Local OS reference", "Zero telemetry status" };
+        int card_w = (pw - 56 - 16) / 2;
+        for (int i = 0; i < 4; i++) {
+            int col = i % 2, row = i / 2;
+            int bx2 = px0 + 28 + col * (card_w + 16);
+            int by2 = py0 + 96 + row * 82;
+            gfx_rounded_rect(bx2, by2, card_w, 68, r_sm, og_tile_bg(), 255);
+            gfx_rounded_outline(bx2, by2, card_w, 68, r_sm, og_border_col());
+            gfx_rounded_rect(bx2 + 12, by2 + 16, 34, 34, 8, og_accent_soft_ui(), 255);
+            if (i < 2) icon_net(bx2 + 29, by2 + 33, acc, 1);
+            else if (i == 2) icon_file(bx2 + 29, by2 + 33, acc);
+            else icon_shield(bx2 + 29, by2 + 33, 0x059669);
+            gfx_text(bx2 + 56, by2 + 16, bt[i], og_ink(), &g_font_ui_bold);
+            gfx_text(bx2 + 56, by2 + 36, bs[i], og_ink_muted(), &g_font_ui);
+        }
+        gfx_text(px0 + 28, py0 + ph - 32, g_web_status, og_ink_dim(), &g_font_mono);
         return;
     }
 
-    int px = cx + pad + 16, py = pane_y + 14;
-    int max_x = cx + cw - pad - 16, cur = px, is_heading = 0;
+    if (g_web_mode == 2) {
+        /* Clean HTTPS/TLS Unsupported Card */
+        int cw2 = 440, ch2 = 166;
+        int cx2 = px0 + (pw - cw2) / 2, cy2 = py0 + (ph - ch2) / 2;
+        gfx_rounded_rect(cx2, cy2, cw2, ch2, gfx_radius(12), og_tile_bg(), 255);
+        gfx_rounded_outline(cx2, cy2, cw2, ch2, gfx_radius(12), og_border_strong());
+        icon_lock(cx2 + 30, cy2 + 34, 0xD97706);
+        gfx_text(cx2 + 48, cy2 + 24, "HTTPS / TLS Not Supported", og_ink(), &g_font_ui_bold);
+        gfx_text(cx2 + 24, cy2 + 56, "Nyx Web is a lightweight HTTP/1.0 browser (no TLS stack).",
+                 og_ink_muted(), &g_font_ui);
+        if (g_web_https_loc[0] != '\0') {
+            gfx_text_clipped(cx2 + 24, cy2 + 80, cw2 - 48, g_web_https_loc, acc, &g_font_mono);
+        }
+        draw_btn(cx2 + 24, cy2 + 114, 152, 30, "Back to nyx://home", 1);
+        return;
+    }
+
+    if (g_web_mode == 3) {
+        gfx_text(px0 + 28, py0 + 26, "Nyx OS Quick Reference", og_ink(), &g_font_display);
+        gfx_text(px0 + 28, py0 + 64, "Ctrl+Space    Spotlight universal launcher & math", og_ink(), &g_font_mono);
+        gfx_text(px0 + 28, py0 + 88, "Super / Dock  macOS-style Launchpad overlay", og_ink(), &g_font_mono);
+        gfx_text(px0 + 28, py0 + 112, "Alt+Left/R    Snap focused window 50% left/right", og_ink(), &g_font_mono);
+        gfx_text(px0 + 28, py0 + 136, "Ctrl+T/F/W/E  Open Terminal / Files / Web / Pad", og_ink(), &g_font_mono);
+        gfx_text(px0 + 28, py0 + 160, "Ghost Mode    Scheduler + Syscall + E1000 DMA off", og_ink(), &g_font_mono);
+        return;
+    }
+
+    if (g_web_mode == 4) {
+        gfx_text(px0 + 28, py0 + 26, "Privacy Posture", og_ink(), &g_font_display);
+        gfx_text(px0 + 28, py0 + 66, "Telemetry: DISABLED (hardcoded zero outbound calls on boot)", 0x059669, &g_font_ui_bold);
+        gfx_text(px0 + 28, py0 + 96, "Ghost Mode:", og_ink_muted(), &g_font_ui);
+        gfx_text(px0 + 116, py0 + 96, ghost_mode_enabled() ? "ACTIVE (E1000 RX/TX & Bus Master OFF)" : "Standby",
+                 ghost_mode_enabled() ? 0xD97706 : og_ink(), &g_font_ui_bold);
+        gfx_text(px0 + 28, py0 + 124, "Hardware:", og_ink_muted(), &g_font_ui);
+        gfx_text(px0 + 116, py0 + 124, "CR3 isolation + WP/NX/SMEP/SMAP + W^X audited", og_ink(), &g_font_ui);
+        return;
+    }
+
+    /* HTTP rendered text / error message */
+    gfx_text_clipped(px0 + 20, py0 + 12, pw - 40, g_web_status,
+                     g_web_ok ? 0x059669 : 0xD97706, &g_font_ui_bold);
+    gfx_rect_alpha(px0 + 16, py0 + 34, pw - 32, 1, og_border_col(), 180);
+
+    int px = px0 + 20, py = py0 + 46;
+    int max_x = px0 + pw - 20, cur = px, is_heading = 0;
     for (size_t i = 0; g_web_rendered[i] != '\0'; i++) {
         char c = g_web_rendered[i];
         if (cur == px && c == '#') is_heading = 1;
         if (c == '\n') {
             cur = px; is_heading = 0;
             py += g_font_ui.line_height;
-            if (py + 14 > pane_y + pane_h - 10) break;
+            if (py + 14 > py0 + ph - 12) break;
             continue;
         }
         char s[2] = { c, '\0' };
         const aa_font_t *f = is_heading ? &g_font_ui_bold : &g_font_ui;
         int adv = gfx_text_measure(s, f);
         if (cur + adv > max_x) {
-            cur = px;
-            py += f->line_height;
-            if (py + 14 > pane_y + pane_h - 10) break;
+            cur = px; py += f->line_height;
+            if (py + 14 > py0 + ph - 12) break;
         }
-        gfx_text(cur, py, s, is_heading ? acc_glow : OG_TEXT, f);
+        gfx_text(cur, py, s, is_heading ? acc : og_ink(), f);
         cur += adv;
     }
 }
 
 static void web_click(win_t *w, int rx, int ry, int button) {
     (void)button;
-    int pad = 14, cw = w->w - 2;
-    if (ry < pad || ry >= pad + 28) return;
-    if (rx >= pad && rx < pad + 50 && g_web_prev_url[0] != '\0') {
-        a_copy(g_web_url, g_web_prev_url, sizeof(g_web_url));
-        g_web_url_len = a_strlen(g_web_url);
-        web_fetch(0);
-    } else if (rx >= pad + 56 && rx < pad + 116) {
-        web_fetch(0);
-    } else if (rx >= cw - pad - 58 && rx < cw - pad) {
-        web_fetch(1);
+    int pad = 12, cw = w->w - 2, ch = w->h - 35;
+
+    if (ry >= 10 && ry < 38) {
+        if (rx >= pad && rx < pad + 28 && g_web_hist_pos > 0) {
+            g_web_hist_pos--;
+            a_copy(g_web_url, g_web_hist[g_web_hist_pos], sizeof(g_web_url));
+            g_web_url_len = g_web_cursor = a_strlen(g_web_url);
+            web_fetch(0);
+        } else if (rx >= pad + 32 && rx < pad + 60 && g_web_hist_pos + 1 < g_web_hist_len) {
+            g_web_hist_pos++;
+            a_copy(g_web_url, g_web_hist[g_web_hist_pos], sizeof(g_web_url));
+            g_web_url_len = g_web_cursor = a_strlen(g_web_url);
+            web_fetch(0);
+        } else if (rx >= pad + 64 && rx < pad + 92) {
+            web_fetch(0);
+        } else if (rx >= pad + 96 && rx < pad + 124) {
+            a_copy(g_web_url, "nyx://home", sizeof(g_web_url));
+            g_web_url_len = g_web_cursor = 10;
+            web_fetch(1);
+        } else if (rx >= cw - pad - 54 && rx < cw - pad) {
+            web_fetch(1);
+        }
+        return;
+    }
+
+    int py0 = 60, ph = ch - 72, px0 = pad + 4, pw = cw - (pad + 4) * 2;
+    if (g_web_mode == 0) {
+        static const char *const urls[4] = { "http://example.com", "http://info.cern.ch", "nyx://docs", "nyx://privacy" };
+        int card_w = (pw - 56 - 16) / 2;
+        for (int i = 0; i < 4; i++) {
+            int bx2 = px0 + 28 + (i % 2) * (card_w + 16);
+            int by2 = py0 + 96 + (i / 2) * 82;
+            if (rx >= bx2 && rx < bx2 + card_w && ry >= by2 && ry < by2 + 68) {
+                a_copy(g_web_url, urls[i], sizeof(g_web_url));
+                g_web_url_len = g_web_cursor = a_strlen(g_web_url);
+                web_fetch(1);
+                return;
+            }
+        }
+    } else if (g_web_mode == 2) {
+        int cw2 = 440, ch2 = 166;
+        int cx2 = px0 + (pw - cw2) / 2, cy2 = py0 + (ph - ch2) / 2;
+        if (rx >= cx2 + 24 && rx < cx2 + 176 && ry >= cy2 + 114 && ry < cy2 + 144) {
+            a_copy(g_web_url, "nyx://home", sizeof(g_web_url));
+            g_web_url_len = g_web_cursor = 10;
+            web_fetch(1);
+        }
     }
 }
 
 static void web_key(win_t *w, char key) {
     (void)w;
+    if (key == KEY_LEFT)  { if (g_web_cursor > 0) g_web_cursor--; return; }
+    if (key == KEY_RIGHT) { if (g_web_cursor < g_web_url_len) g_web_cursor++; return; }
     if (key == '\b') {
-        if (g_web_url_len > 0) g_web_url[--g_web_url_len] = '\0';
+        if (g_web_cursor > 0) {
+            for (size_t i = g_web_cursor - 1; i < g_web_url_len; i++) g_web_url[i] = g_web_url[i + 1];
+            g_web_cursor--; g_web_url_len--;
+        }
         return;
     }
     if (key == '\n') { web_fetch(1); return; }
     if (key >= 0x20 && key <= 0x7E && g_web_url_len < WEB_URL_MAX - 1) {
-        g_web_url[g_web_url_len++] = key;
-        g_web_url[g_web_url_len]   = '\0';
+        for (size_t i = g_web_url_len + 1; i > g_web_cursor; i--) g_web_url[i] = g_web_url[i - 1];
+        g_web_url[g_web_cursor++] = key;
+        g_web_url_len++;
     }
 }
 
@@ -1151,202 +1374,203 @@ static void settings_draw(win_t *w, int cx, int cy, int cw, int ch) {
     (void)w;
     nyx_config_t *cfg = config_get();
     uint32_t acc = og_accent();
-    uint32_t acc_glow = og_accent_glow();
-    uint32_t acc_soft = og_accent_soft();
+    int lt = gfx_is_light();
+    int r_sm = gfx_radius(9);
 
-    int pad = 12;
-    int side_w = 176;
-    int footer_h = 46;
-    int body_h = ch - pad * 2 - footer_h - 6;
+    int pad = 12, side_w = 178, footer_h = 46;
+    int body_h = ch - pad * 2 - footer_h - 4;
 
-    /* Left frosted sidebar */
-    gfx_rounded_rect(cx + pad, cy + pad, side_w, body_h, 8, OG_SURFACE_DARK, 240);
-    gfx_rounded_outline(cx + pad, cy + pad, side_w, body_h, 8, 0x24242E);
+    gfx_rect(cx, cy, cw, ch, og_window_bg());
+
+    /* Left Glass Sidebar with crisp vector icons */
+    gfx_rounded_rect(cx + pad, cy + pad, side_w, body_h, r_sm, og_pane_bg(), 255);
+    gfx_rounded_outline(cx + pad, cy + pad, side_w, body_h, r_sm, og_border_col());
 
     static const char *const tabs[7] = {
-        "System & Display",
+        "Appearance",
+        "Wallpaper",
+        "Dock & Motion",
         "Account & Lock",
         "Privacy & Caps",
-        "Network",
-        "Sound",
-        "Storage & Recovery",
-        "About"
+        "Network & Sound",
+        "Storage & About"
     };
     for (int i = 0; i < 7; i++) {
         int ty = cy + pad + 10 + i * 38;
         int sel = (g_set_tab == i);
-        if (sel) {
-            gfx_rounded_rect(cx + pad + 8, ty, side_w - 16, 32, 6, acc_soft, 230);
-            gfx_rounded_rect(cx + pad + 8, ty + 6, 3, 20, 1, acc_glow, 255);
-        }
-        gfx_text(cx + pad + 20, ty + 9, tabs[i], sel ? OG_TEXT : OG_TEXT_MUTED,
+        if (sel) gfx_rounded_rect(cx + pad + 8, ty, side_w - 16, 32, 7, og_accent_soft_ui(), 255);
+        uint32_t ic = sel ? acc : og_ink_muted();
+        int ix = cx + pad + 24, iy = ty + 16;
+        if (i == 0)      icon_palette(ix, iy, ic);
+        else if (i == 1) icon_image(ix, iy, ic);
+        else if (i == 2) icon_dock(ix, iy, ic);
+        else if (i == 3) icon_lock(ix, iy, ic);
+        else if (i == 4) icon_shield(ix, iy, ic);
+        else if (i == 5) icon_net(ix, iy, ic, net_is_up());
+        else             icon_info(ix, iy, ic);
+        gfx_text(cx + pad + 40, ty + 9, tabs[i], sel ? og_ink() : og_ink_muted(),
                  sel ? &g_font_ui_bold : &g_font_ui);
     }
 
-    /* Right detail pane */
-    int rx = cx + pad + side_w + 10;
-    int rw = cw - pad * 2 - side_w - 10;
-    gfx_rounded_rect(rx, cy + pad, rw, body_h, 8, OG_SURFACE_DARK, 240);
-    gfx_rounded_outline(rx, cy + pad, rw, body_h, 8, 0x24242E);
+    int rx = cx + pad + side_w + 12;
+    int rw = cw - pad * 2 - side_w - 12;
+    gfx_rounded_rect(rx, cy + pad, rw, body_h, r_sm, og_pane_bg(), 255);
+    gfx_rounded_outline(rx, cy + pad, rw, body_h, r_sm, og_border_col());
 
-    int px = rx + 20;
-    int py = cy + pad + 16;
+    int px = rx + 20, py = cy + pad + 16;
 
     if (g_set_tab == 0) {
-        gfx_text(px, py, "SYSTEM & DISPLAY", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 24, "Resolution: 1280 x 800 @ 32bpp AA  |  Obsidian Glass 2.5", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text(px, py + 52, "ACCENT THEME", acc_glow, &g_font_ui_bold);
-        static const char *const tn[3] = { "Crimson", "Ice Cyan", "Emerald" };
-        static const uint32_t tc[3] = { 0xDC143C, 0x38BDF8, 0x34D399 };
-        int bw = (rw - 40 - 20) / 3;
+        gfx_text(px, py, "Appearance", og_ink(), &g_font_display);
+        gfx_text(px, py + 32, "Theme Style", og_ink_muted(), &g_font_ui_bold);
+        int bw = (rw - 40 - 12) / 2;
+        for (int i = 0; i < 2; i++) {
+            int bx = px + i * (bw + 12), by = py + 52;
+            int sel = ((int)gfx_get_style() == i);
+            gfx_rounded_rect(bx, by, bw, 40, r_sm, sel ? og_accent_soft_ui() : og_tile_bg(), 255);
+            gfx_rounded_outline(bx, by, bw, 40, r_sm, sel ? acc : og_border_col());
+            if (i == 0) icon_sun(bx + 20, by + 20, sel ? acc : og_ink_muted());
+            else        icon_moon(bx + 20, by + 20, sel ? acc : og_ink_muted());
+            gfx_text(bx + 36, by + 12, i == 0 ? "Light Glass" : "Dark Glass", og_ink(), &g_font_ui_bold);
+        }
+
+        gfx_text(px, py + 108, "Accent Color", og_ink_muted(), &g_font_ui_bold);
+        for (int i = 0; i < 6; i++) {
+            uint32_t sw = gfx_theme_swatch((og_theme_t)i);
+            int sx = px + i * 44, sy = py + 130;
+            int sel = ((int)gfx_get_theme() == i);
+            gfx_circle_aa(sx + 16, sy + 16, sel ? 14 : 11, sw, 255);
+            if (sel) gfx_circle_aa(sx + 16, sy + 16, 5, 0xFFFFFF, 255);
+        }
+
+        gfx_text(px, py + 178, "Liquid Glass Intensity", og_ink_muted(), &g_font_ui_bold);
+        static const char *const gl[3] = { "Subtle", "Balanced", "Frosted" };
+        int gw = (rw - 40 - 16) / 3;
         for (int i = 0; i < 3; i++) {
-            int bx = px + i * (bw + 10), by = py + 74;
-            int act = ((int)gfx_get_theme() == i);
-            gfx_rounded_rect(bx, by, bw, 34, 8, act ? OG_SURFACE_HOVER : OG_SURFACE_ELEVATED, 240);
-            gfx_rounded_outline(bx, by, bw, 34, 8, act ? tc[i] : OG_BORDER_SUBTLE);
-            gfx_circle_aa(bx + 16, by + 17, 5, tc[i], 255);
-            gfx_text(bx + 28, by + 10, tn[i], act ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+            int bx = px + i * (gw + 8), by = py + 198;
+            int sel = ((int)gfx_get_glass_intensity() == i);
+            gfx_rounded_rect(bx, by, gw, 28, 7, sel ? og_accent_soft_ui() : og_tile_bg(), 255);
+            gfx_rounded_outline(bx, by, gw, 28, 7, sel ? acc : og_border_col());
+            gfx_text(bx + 14, by + 6, gl[i], sel ? acc : og_ink_muted(), &g_font_ui_bold);
         }
 
-        gfx_text(px, py + 130, "WALLPAPER", acc_glow, &g_font_ui_bold);
-        int ww = (rw - 40 - 12) / 2;
-        for (int i = 0; i < 4; i++) {
-            int bx = px + (i % 2) * (ww + 12);
-            int by = py + 154 + (i / 2) * 44;
-            int sel = ((int)gfx_get_wallpaper() == i);
-            gfx_rounded_rect(bx, by, ww, 36, 8, sel ? acc_soft : OG_SURFACE_ELEVATED, 240);
-            gfx_rounded_outline(bx, by, ww, 36, 8, sel ? acc : OG_BORDER_SUBTLE);
-            gfx_circle_aa(bx + 16, by + 18, 4, sel ? acc_glow : OG_TEXT_DIM, 255);
-            gfx_text(bx + 28, by + 10, gfx_wallpaper_label((og_wallpaper_t)i),
-                     sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+        gfx_text(px, py + 240, "Corner Style", og_ink_muted(), &g_font_ui_bold);
+        static const char *const cl[3] = { "Compact", "Standard", "Round" };
+        for (int i = 0; i < 3; i++) {
+            int bx = px + i * (gw + 8), by = py + 260;
+            int sel = ((int)gfx_get_corner_style() == i);
+            gfx_rounded_rect(bx, by, gw, 28, 7, sel ? og_accent_soft_ui() : og_tile_bg(), 255);
+            gfx_rounded_outline(bx, by, gw, 28, 7, sel ? acc : og_border_col());
+            gfx_text(bx + 14, by + 6, cl[i], sel ? acc : og_ink_muted(), &g_font_ui_bold);
         }
+        draw_btn(px, py + 300, 152, 26, "Reset Defaults", 0);
     } else if (g_set_tab == 1) {
-        gfx_text(px, py, "ACCOUNT & LOCAL LOCK", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 24, "Offline local profile stored in /etc/user.conf (no cloud).", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(px, py, "Wallpaper Gallery", og_ink(), &g_font_display);
+        gfx_text(px, py + 30, "Multi-layered procedural meshes cached at full + quarter-res blur.", og_ink_muted(), &g_font_ui);
+        int tw = (rw - 40 - 20) / 3, th = 72;
+        for (int i = 0; i < 5; i++) {
+            int col = i % 3, row = i / 3;
+            int bx = px + col * (tw + 10), by = py + 60 + row * (th + 34);
+            int sel = ((int)gfx_get_wallpaper() == i);
+            gfx_draw_wallpaper_thumb(bx, by, tw, th, (og_wallpaper_t)i);
+            gfx_rounded_outline(bx, by, tw, th, 8, sel ? acc : og_border_strong());
+            if (sel) gfx_rounded_outline(bx - 1, by - 1, tw + 2, th + 2, 9, acc);
+            gfx_text(bx + 2, by + th + 6, gfx_wallpaper_label((og_wallpaper_t)i),
+                     sel ? acc : og_ink(), sel ? &g_font_ui_bold : &g_font_ui);
+        }
+    } else if (g_set_tab == 2) {
+        gfx_text(px, py, "Dock & Motion", og_ink(), &g_font_display);
+        gfx_text(px, py + 42, "Dock Size", og_ink_muted(), &g_font_ui_bold);
+        static const char *const ds[3] = { "Small", "Medium", "Large" };
+        int sw = (rw - 40 - 16) / 3;
+        for (int i = 0; i < 3; i++) {
+            int bx = px + i * (sw + 8), by = py + 64;
+            int sel = (cfg->dock_size == i);
+            gfx_rounded_rect(bx, by, sw, 32, 8, sel ? og_accent_soft_ui() : og_tile_bg(), 255);
+            gfx_rounded_outline(bx, by, sw, 32, 8, sel ? acc : og_border_col());
+            gfx_text(bx + 24, by + 8, ds[i], sel ? acc : og_ink(), &g_font_ui_bold);
+        }
+        gfx_rounded_rect(px, py + 118, rw - 40, 44, 9, og_tile_bg(), 255);
+        gfx_rounded_outline(px, py + 118, rw - 40, 44, 9, og_border_col());
+        gfx_text(px + 16, py + 132, "Hover Magnification (120 Hz Spring)", og_ink(), &g_font_ui_bold);
+        draw_btn(px + rw - 40 - 94, py + 127, 82, 26, cfg->dock_mag ? "On" : "Off", cfg->dock_mag);
+    } else if (g_set_tab == 3) {
+        gfx_text(px, py, "Account & Lock", og_ink(), &g_font_display);
+        gfx_text(px, py + 38, "USERNAME", og_ink_muted(), &g_font_ui_bold);
+        gfx_rounded_rect(px, py + 58, rw - 40, 34, 8, og_tile_bg(), 255);
+        gfx_rounded_outline(px, py + 58, rw - 40, 34, 8, (g_set_field == 0) ? acc : og_border_col());
+        gfx_text(px + 12, py + 67, cfg->username, og_ink(), &g_font_mono);
 
-        gfx_text(px, py + 58, "USERNAME (click & type)", acc_glow, &g_font_ui_bold);
-        gfx_rounded_rect(px, py + 80, rw - 40, 34, 7, OG_SURFACE_ELEVATED, 245);
-        gfx_rounded_outline(px, py + 80, rw - 40, 34, 7, (g_set_field == 0) ? acc : OG_BORDER_SUBTLE);
-        gfx_text(px + 12, py + 89, cfg->username, OG_TEXT, &g_font_mono);
-
-        gfx_text(px, py + 132, "LOCAL PIN / PASSPHRASE (empty disables Lock)", acc_glow, &g_font_ui_bold);
-        gfx_rounded_rect(px, py + 154, rw - 40, 34, 7, OG_SURFACE_ELEVATED, 245);
-        gfx_rounded_outline(px, py + 154, rw - 40, 34, 7, (g_set_field == 1) ? acc : OG_BORDER_SUBTLE);
+        gfx_text(px, py + 108, "LOCAL PIN (empty disables lock)", og_ink_muted(), &g_font_ui_bold);
+        gfx_rounded_rect(px, py + 128, rw - 40, 34, 8, og_tile_bg(), 255);
+        gfx_rounded_outline(px, py + 128, rw - 40, 34, 8, (g_set_field == 1) ? acc : og_border_col());
         char stars[NYX_PIN_MAX];
         size_t pl = a_strlen(cfg->pin);
         for (size_t i = 0; i < pl; i++) stars[i] = '*';
         stars[pl] = '\0';
-        gfx_text(px + 12, py + 163, (pl > 0) ? stars : "(no PIN set)", (pl > 0) ? OG_TEXT : OG_TEXT_DIM, &g_font_mono);
+        gfx_text(px + 12, py + 137, (pl > 0) ? stars : "(no PIN set)", (pl > 0) ? og_ink() : og_ink_dim(), &g_font_mono);
 
-        draw_btn(px, py + 210, 128, 30, "Lock Now", config_has_pin() ? 1 : 0);
-        gfx_text(px + 142, py + 218, config_has_pin() ? "PIN active & ready" : "Set a PIN above first",
-                 config_has_pin() ? OG_OK_GREEN : OG_TEXT_DIM, &g_font_ui);
-    } else if (g_set_tab == 2) {
-        gfx_text(px, py, "PRIVACY & CAPABILITIES", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 24, "Zero ambient authority. All Ring 3 syscalls are checked.", OG_TEXT_MUTED, &g_font_ui);
+        draw_btn(px, py + 182, 128, 30, "Lock Now", config_has_pin() ? 1 : 0);
+    } else if (g_set_tab == 4) {
+        gfx_text(px, py, "Privacy & Capabilities", og_ink(), &g_font_display);
+        gfx_rounded_rect(px, py + 40, rw - 40, 34, 8, lt ? 0xDCFCE7 : OG_GREEN_SOFT, 255);
+        gfx_rounded_outline(px, py + 40, rw - 40, 34, 8, 0x059669);
+        gfx_text(px + 14, py + 49, "telemetry=disabled (hardcoded zero telemetry)", 0x059669, &g_font_ui_bold);
 
-        gfx_rounded_rect(px, py + 54, rw - 40, 34, 7, OG_GREEN_SOFT, 230);
-        gfx_rounded_outline(px, py + 54, rw - 40, 34, 7, OG_OK_GREEN);
-        gfx_text(px + 14, py + 63, "telemetry=disabled (hardcoded - cannot be enabled)", OG_OK_GREEN, &g_font_ui_bold);
-
-        gfx_text(px, py + 106, "DEFAULT PROFILE", acc_glow, &g_font_ui_bold);
         static const char *const pnames[3] = { "Strict (CAP_NONE)", "Balanced (CAP_FS_READ)", "Developer (CON|CLK|FSR)" };
         for (int i = 0; i < 3; i++) {
-            int by = py + 128 + i * 38;
+            int by = py + 92 + i * 40;
             int sel = ((int)cfg->profile == i);
-            gfx_rounded_rect(px, by, rw - 40, 32, 7, sel ? acc_soft : OG_SURFACE_ELEVATED, 240);
-            gfx_rounded_outline(px, by, rw - 40, 32, 7, sel ? acc : OG_BORDER_SUBTLE);
-            gfx_circle_aa(px + 16, by + 16, 4, sel ? acc_glow : OG_TEXT_DIM, 255);
-            gfx_text(px + 28, by + 9, pnames[i], sel ? OG_TEXT : OG_TEXT_MUTED, &g_font_ui_bold);
+            gfx_rounded_rect(px, by, rw - 40, 32, 8, sel ? og_accent_soft_ui() : og_tile_bg(), 255);
+            gfx_rounded_outline(px, by, rw - 40, 32, 8, sel ? acc : og_border_col());
+            gfx_circle_aa(px + 16, by + 16, 4, sel ? acc : og_ink_dim(), 255);
+            gfx_text(px + 28, by + 9, pnames[i], sel ? og_ink() : og_ink_muted(), &g_font_ui_bold);
         }
-        draw_btn(px, py + 252, 184, 28, "Open Privacy & Tasks", 0);
-    } else if (g_set_tab == 3) {
-        gfx_text(px, py, "NETWORK (INTEL E1000)", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 26, net_is_up() ? "Link Status : ONLINE (10.0.2.15 / gw 10.0.2.2)"
-                                          : "Link Status : OFFLINE",
-                 net_is_up() ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui_bold);
-        gfx_text(px, py + 48, "DNS Server  : 10.0.2.3:53 (QEMU SLIRP)", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text(px, py + 70, "Boot Traffic: ZERO outbound calls on boot", OG_OK_GREEN, &g_font_ui);
-
-        gfx_rounded_rect(px, py + 104, rw - 40, 44, 8, OG_SURFACE_ELEVATED, 240);
-        gfx_rounded_outline(px, py + 104, rw - 40, 44, 8, 0x24242E);
-        gfx_text(px + 14, py + 118, "CAP_NET Gate", OG_TEXT, &g_font_ui_bold);
-        draw_btn(px + rw - 40 - 116, py + 113, 102, 26,
-                 cfg->net_gate_enabled ? "Gate: ON" : "Gate: OFF", cfg->net_gate_enabled);
-
-        draw_btn(px, py + 168, 128, 30, "Test Ping", 1);
-        draw_btn(px + 142, py + 168, 128, 30, "Test DNS", 0);
-    } else if (g_set_tab == 4) {
-        gfx_text(px, py, "SOUND & AUDIO", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 24, audio_get_controller_name(), OG_TEXT_MUTED, &g_font_ui);
-
-        gfx_rounded_rect(px, py + 60, rw - 40, 56, 8, OG_SURFACE_ELEVATED, 240);
-        gfx_rounded_outline(px, py + 60, rw - 40, 56, 8, 0x24242E);
-        gfx_text(px + 16, py + 80, "System Audio", OG_TEXT, &g_font_ui_bold);
-
-        int tgl_x = rx + rw - 20 - 204;
-        gfx_rounded_rect(tgl_x, py + 74, 88, 28, 6,
-                         audio_is_enabled() ? OG_GREEN_SOFT : OG_SURFACE_DARK, 240);
-        gfx_rounded_outline(tgl_x, py + 74, 88, 28, 6,
-                            audio_is_enabled() ? OG_OK_GREEN : OG_BORDER_SUBTLE);
-        gfx_text(tgl_x + 16, py + 80, audio_is_enabled() ? "Sound ON" : "Muted",
-                 audio_is_enabled() ? OG_OK_GREEN : OG_TEXT_MUTED, &g_font_ui_bold);
-
-        /* Generous 20 px gap before Test Sound */
-        int snd_x = rx + rw - 20 - 96;
-        draw_btn(snd_x, py + 74, 88, 28, "Test Sound", 1);
+        draw_btn(px, py + 224, 180, 30, "Open Privacy & Tasks", 0);
     } else if (g_set_tab == 5) {
-        int used = 0;
-        for (int i = 0; i < NYXFS_MAX_NODES; i++) {
-            const nyxfs_node_t *n = nyxfs_get_node((size_t)i);
-            if (n && n->type != NYXFS_FREE) used++;
-        }
-        gfx_text(px, py, "STORAGE & RECOVERY", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 26, ata_is_present() ? "Disk Mode: Persistent ATA (NYXFS001)"
-                                               : "Disk Mode: Live Ramdisk (ISO-only)",
-                 ata_is_present() ? OG_OK_GREEN : acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 50, "NyxFS Nodes Used:", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text_dec(px + 132, py + 50, (uint64_t)used, OG_TEXT, &g_font_ui_bold);
-        gfx_text(px + 156, py + 50, "/ 64", OG_TEXT_DIM, &g_font_ui);
+        gfx_text(px, py, "Network & Sound", og_ink(), &g_font_display);
+        gfx_rounded_rect(px, py + 42, rw - 40, 52, 9, og_tile_bg(), 255);
+        gfx_rounded_outline(px, py + 42, rw - 40, 52, 9, og_border_col());
+        gfx_text(px + 14, py + 50, net_is_up() ? "Intel E1000 ONLINE (10.0.2.15)" : "Offline",
+                 net_is_up() ? 0x059669 : og_ink_muted(), &g_font_ui_bold);
+        gfx_text(px + 14, py + 70, "DNS: 10.0.2.3:53  |  Ghost Mode kills RX/TX + Bus Master", og_ink_muted(), &g_font_ui);
+        draw_btn(px, py + 106, 120, 28, "Test Ping", 1);
+        draw_btn(px + 132, py + 106, 120, 28, "Test DNS", 0);
 
-        draw_btn(px, py + 94, 152, 32, "Backup Config", 1);
-        draw_btn(px + 166, py + 94, 168, 32, "Open Nyx Backup", 0);
-        draw_btn(px, py + 142, 224, 32, "Reset / Re-run OOBE Setup", 0);
+        gfx_rounded_rect(px, py + 156, rw - 40, 52, 9, og_tile_bg(), 255);
+        gfx_rounded_outline(px, py + 156, rw - 40, 52, 9, og_border_col());
+        gfx_text(px + 14, py + 174, "System Audio (PC Speaker)", og_ink(), &g_font_ui_bold);
+        draw_btn(rx + rw - 20 - 196, py + 168, 86, 28, audio_is_enabled() ? "Sound ON" : "Muted", audio_is_enabled());
+        draw_btn(rx + rw - 20 - 98, py + 168, 86, 28, "Test", 0);
     } else {
-        gfx_text(px, py, "ABOUT NYX OS v3.2", acc_glow, &g_font_ui_bold);
-        gfx_text(px, py + 28, "CrixxLabs / nyx v3.2  -  Obsidian Glass 2.5", OG_TEXT, &g_font_ui_bold);
-        gfx_text(px, py + 50, "Build: -std=gnu11 -O2 -Wall -Wextra -Werror (0 warnings)", OG_TEXT_MUTED, &g_font_mono);
+        gfx_text(px, py, "Storage & About", og_ink(), &g_font_display);
+        gfx_text(px, py + 36, ata_is_present() ? "Disk: Persistent ATA (NYXFS002)" : "Disk: Live Ramdisk",
+                 ata_is_present() ? 0x059669 : acc, &g_font_ui_bold);
+        gfx_text(px, py + 62, "Nyx OS v4.2 - Liquid Glass + Hardening + App Store", og_ink(), &g_font_ui_bold);
         uint64_t k_kib = ((uint64_t)(__kernel_end - __kernel_start) + 1023) / 1024;
-        gfx_text(px, py + 76, "Kernel:", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text_dec(px + 60, py + 76, k_kib, OG_TEXT, &g_font_ui_bold);
-        gfx_text(px + 94, py + 76, "KiB  |  CPU:", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text_clipped(px + 172, py + 76, rw - 200, hw_probe_get_info()->brand, OG_TEXT, &g_font_ui);
-        gfx_text(px, py + 102, "RAM:", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text_dec(px + 42, py + 102, pmm_get_used_bytes() / (1024 * 1024), acc_glow, &g_font_ui_bold);
-        gfx_text(px + 64, py + 102, "/", OG_TEXT_DIM, &g_font_ui);
-        gfx_text_dec(px + 76, py + 102, pmm_get_total_bytes() / (1024 * 1024), OG_TEXT_MUTED, &g_font_ui);
-        gfx_text(px + 108, py + 102, "MB   |   Heap:", OG_TEXT_MUTED, &g_font_ui);
-        gfx_text_dec(px + 198, py + 102, heap_get_used_bytes() / 1024, acc_glow, &g_font_ui_bold);
-        gfx_text(px + 224, py + 102, "/ 512 KB", OG_TEXT_DIM, &g_font_ui);
-        gfx_text(px, py + 136, "Author: Arjun Ramesh (CrixxLabs)  -  MIT License", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(px, py + 88, "Kernel:", og_ink_muted(), &g_font_ui);
+        gfx_text_dec(px + 60, py + 88, k_kib, og_ink(), &g_font_ui_bold);
+        gfx_text(px + 96, py + 88, "KiB  |  RAM free:", og_ink_muted(), &g_font_ui);
+        gfx_text_dec(px + 210, py + 88, pmm_get_free_bytes() / (1024 * 1024), acc, &g_font_ui_bold);
+        gfx_text(px + 242, py + 88, "MB", og_ink_muted(), &g_font_ui);
+        draw_btn(px, py + 132, 148, 30, "Backup Config", 1);
+        draw_btn(px + 160, py + 132, 180, 30, "Re-run Setup Wizard", 0);
+        gfx_text(px, py + 188, "Author: Arjun Ramesh (CrixxLabs)  -  MIT License", og_ink_dim(), &g_font_ui);
     }
 
-    /* Persistent bottom Save All Settings bar */
     int fy = cy + ch - footer_h;
-    gfx_rect_alpha(cx + pad, fy - 4, cw - pad * 2, 1, OG_BORDER_SUBTLE, 200);
+    gfx_rect_alpha(cx + pad, fy - 4, cw - pad * 2, 1, og_border_col(), 200);
     draw_btn(cx + pad, fy + 4, 152, 30, "Save All Settings", 1);
-    if (g_set_saved == 1)      gfx_text(cx + pad + 168, fy + 11, "Saved /etc/nyx.conf to ATA disk", OG_OK_GREEN, &g_font_ui_bold);
-    else if (g_set_saved == 2) gfx_text(cx + pad + 168, fy + 11, "Saved /etc/nyx.conf (RAM only)", OG_TEXT_MUTED, &g_font_ui);
-    else if (g_set_saved == 3) gfx_text(cx + pad + 168, fy + 11, "Config snapshot saved to /etc/backup/", OG_OK_GREEN, &g_font_ui_bold);
+    if (g_set_saved == 1)      gfx_text(cx + pad + 168, fy + 11, "Saved /etc/nyx.conf to disk", 0x059669, &g_font_ui_bold);
+    else if (g_set_saved == 2) gfx_text(cx + pad + 168, fy + 11, "Saved /etc/nyx.conf (RAM only)", og_ink_muted(), &g_font_ui);
+    else if (g_set_saved == 3) gfx_text(cx + pad + 168, fy + 11, "Backup written to /etc/backup/", 0x059669, &g_font_ui_bold);
 }
 
 static void settings_click(win_t *w, int rx, int ry, int button) {
     (void)button;
     nyx_config_t *cfg = config_get();
     int cw = w->w - 2, ch = w->h - 35;
-    int pad = 12, side_w = 176, footer_h = 46;
+    int pad = 12, side_w = 178, footer_h = 46;
 
-    /* Footer Save All */
     int fy = ch - footer_h;
     if (ry >= fy + 4 && ry < fy + 34 && rx >= pad && rx < pad + 152) {
         int rc = config_save(1);
@@ -1354,7 +1578,6 @@ static void settings_click(win_t *w, int rx, int ry, int button) {
         return;
     }
 
-    /* Sidebar tabs */
     if (rx >= pad && rx < pad + side_w) {
         for (int i = 0; i < 7; i++) {
             int ty = pad + 10 + i * 38;
@@ -1363,76 +1586,99 @@ static void settings_click(win_t *w, int rx, int ry, int button) {
         return;
     }
 
-    int px = pad + side_w + 10 + 20;
-    int rw = cw - pad * 2 - side_w - 10;
+    int px = pad + side_w + 12 + 20;
+    int rw = cw - pad * 2 - side_w - 12;
     int py = pad + 16;
 
     if (g_set_tab == 0) {
-        int bw = (rw - 40 - 20) / 3;
-        if (ry >= py + 74 && ry < py + 108) {
-            for (int i = 0; i < 3; i++) {
-                int bx = px + i * (bw + 10);
-                if (rx >= bx && rx < bx + bw) { gfx_set_theme((og_theme_t)i); cfg->theme = (og_theme_t)i; g_set_saved = 0; return; }
+        int bw = (rw - 40 - 12) / 2;
+        if (ry >= py + 52 && ry < py + 92) {
+            for (int i = 0; i < 2; i++) {
+                int bx = px + i * (bw + 12);
+                if (rx >= bx && rx < bx + bw) { gfx_set_style((og_style_t)i); cfg->style = (og_style_t)i; g_set_saved = 0; return; }
             }
         }
-        int ww = (rw - 40 - 12) / 2;
-        for (int i = 0; i < 4; i++) {
-            int bx = px + (i % 2) * (ww + 12), by = py + 154 + (i / 2) * 44;
-            if (rx >= bx && rx < bx + ww && ry >= by && ry < by + 36) {
+        if (ry >= py + 130 && ry < py + 162) {
+            for (int i = 0; i < 6; i++) {
+                int sx = px + i * 44;
+                if (rx >= sx && rx < sx + 32) { gfx_set_theme((og_theme_t)i); cfg->theme = (og_theme_t)i; g_set_saved = 0; return; }
+            }
+        }
+        int gw = (rw - 40 - 16) / 3;
+        if (ry >= py + 198 && ry < py + 226) {
+            for (int i = 0; i < 3; i++) {
+                int bx = px + i * (gw + 8);
+                if (rx >= bx && rx < bx + gw) { gfx_set_glass_intensity((og_glass_t)i); cfg->glass_intensity = (og_glass_t)i; g_set_saved = 0; return; }
+            }
+        }
+        if (ry >= py + 260 && ry < py + 288) {
+            for (int i = 0; i < 3; i++) {
+                int bx = px + i * (gw + 8);
+                if (rx >= bx && rx < bx + gw) { gfx_set_corner_style((og_corner_t)i); cfg->corner_style = (og_corner_t)i; g_set_saved = 0; return; }
+            }
+        }
+        if (ry >= py + 300 && ry < py + 326 && rx >= px && rx < px + 152) {
+            gfx_set_style(STYLE_LIGHT_GLASS); gfx_set_theme(THEME_BLUE);
+            gfx_set_wallpaper(WP_LIQUID_SKY); gfx_set_glass_intensity(GLASS_BALANCED);
+            gfx_set_corner_style(CORNER_STANDARD);
+            cfg->style = STYLE_LIGHT_GLASS; cfg->theme = THEME_BLUE; cfg->wallpaper = WP_LIQUID_SKY;
+            cfg->glass_intensity = GLASS_BALANCED; cfg->corner_style = CORNER_STANDARD;
+            cfg->dock_size = 1; cfg->dock_mag = 1; g_set_saved = 0;
+        }
+    } else if (g_set_tab == 1) {
+        int tw = (rw - 40 - 20) / 3, th = 72;
+        for (int i = 0; i < 5; i++) {
+            int bx = px + (i % 3) * (tw + 10), by = py + 60 + (i / 3) * (th + 34);
+            if (rx >= bx && rx < bx + tw && ry >= by && ry < by + th + 24) {
                 gfx_set_wallpaper((og_wallpaper_t)i); cfg->wallpaper = (og_wallpaper_t)i; g_set_saved = 0; return;
             }
         }
-    } else if (g_set_tab == 1) {
-        if (rx >= px && rx < px + rw - 40) {
-            if (ry >= py + 80 && ry < py + 114) g_set_field = 0;
-            else if (ry >= py + 154 && ry < py + 188) g_set_field = 1;
-        }
-        if (ry >= py + 210 && ry < py + 240 && rx >= px && rx < px + 128 && config_has_pin()) {
-            wm_lock_screen();
-        }
     } else if (g_set_tab == 2) {
-        for (int i = 0; i < 3; i++) {
-            int by = py + 128 + i * 38;
-            if (rx >= px && rx < px + rw - 40 && ry >= by && ry < by + 32) {
-                cfg->profile = (nyx_privacy_profile_t)i; g_set_saved = 0; return;
+        int sw = (rw - 40 - 16) / 3;
+        if (ry >= py + 64 && ry < py + 96) {
+            for (int i = 0; i < 3; i++) {
+                int bx = px + i * (sw + 8);
+                if (rx >= bx && rx < bx + sw) { cfg->dock_size = i; g_set_saved = 0; return; }
             }
         }
-        if (rx >= px && rx < px + 184 && ry >= py + 252 && ry < py + 280) {
-            wm_open_or_focus(2); /* Privacy & Tasks */
+        if (ry >= py + 127 && ry < py + 153 && rx >= px + rw - 40 - 94 && rx < px + rw - 40 - 12) {
+            cfg->dock_mag = !cfg->dock_mag; g_set_saved = 0;
         }
     } else if (g_set_tab == 3) {
-        if (ry >= py + 113 && ry < py + 139 && rx >= px + rw - 40 - 116 && rx < px + rw - 40 - 14) {
-            cfg->net_gate_enabled = !cfg->net_gate_enabled; g_set_saved = 0;
-        } else if (ry >= py + 168 && ry < py + 198) {
-            if (rx >= px && rx < px + 128) apps_run_in_term("ping 10.0.2.2");
-            else if (rx >= px + 142 && rx < px + 270) apps_run_in_term("dns example.com");
+        if (rx >= px && rx < px + rw - 40) {
+            if (ry >= py + 58 && ry < py + 92) g_set_field = 0;
+            else if (ry >= py + 128 && ry < py + 162) g_set_field = 1;
         }
+        if (ry >= py + 182 && ry < py + 212 && rx >= px && rx < px + 128 && config_has_pin()) wm_lock_screen();
     } else if (g_set_tab == 4) {
-        int r_edge = pad + side_w + 10 + rw;
-        if (ry >= py + 74 && ry < py + 102) {
-            if (rx >= r_edge - 20 - 204 && rx < r_edge - 20 - 116) {
+        for (int i = 0; i < 3; i++) {
+            int by = py + 92 + i * 40;
+            if (rx >= px && rx < px + rw - 40 && ry >= by && ry < by + 32) { cfg->profile = (nyx_privacy_profile_t)i; g_set_saved = 0; return; }
+        }
+        if (rx >= px && rx < px + 180 && ry >= py + 224 && ry < py + 254) wm_open_or_focus(2);
+    } else if (g_set_tab == 5) {
+        if (ry >= py + 106 && ry < py + 134) {
+            if (rx >= px && rx < px + 120) apps_run_in_term("ping 10.0.2.2");
+            else if (rx >= px + 132 && rx < px + 252) apps_run_in_term("dns example.com");
+        } else if (ry >= py + 168 && ry < py + 196) {
+            int r_edge = pad + side_w + 12 + rw;
+            if (rx >= r_edge - 20 - 196 && rx < r_edge - 20 - 110) {
                 audio_set_enabled(!audio_is_enabled()); cfg->sound_enabled = audio_is_enabled(); g_set_saved = 0;
-            } else if (rx >= r_edge - 20 - 96 && rx < r_edge - 20 - 8) {
+            } else if (rx >= r_edge - 20 - 98 && rx < r_edge - 20 - 12) {
                 audio_startup_chord();
             }
         }
-    } else if (g_set_tab == 5) {
-        if (ry >= py + 94 && ry < py + 126) {
-            if (rx >= px && rx < px + 152) {
-                (void)run_config_backup();
-                g_set_saved = 3;
-            } else if (rx >= px + 166 && rx < px + 334) {
-                wm_open_or_focus(14); /* Nyx Backup */
-            }
-        } else if (ry >= py + 142 && ry < py + 174 && rx >= px && rx < px + 224) {
-            wm_open_setup();
+    } else {
+        if (ry >= py + 132 && ry < py + 162) {
+            if (rx >= px && rx < px + 148) { (void)run_config_backup(); g_set_saved = 3; }
+            else if (rx >= px + 160 && rx < px + 340) wm_open_setup();
         }
     }
 }
 
 static void settings_key(win_t *w, char key) {
     (void)w;
-    if (g_set_tab != 1) return;
+    if (g_set_tab != 3) return;
     nyx_config_t *cfg = config_get();
     if (key == '\t') { g_set_field = !g_set_field; return; }
     char *dst = (g_set_field == 0) ? cfg->username : cfg->pin;
@@ -2122,7 +2368,7 @@ void apps_create_all(void) {
     win_t *w_web   = wm_create_window("Nyx Web", 190, 96, 760, 480, 1, 520, 280, web_draw, web_click, web_key, 0);
     win_t *w_pad   = wm_create_window("Nyx Pad", 280, 118, 640, 410, 1, 440, 260, pad_draw, pad_click, pad_key, 0);
     win_t *w_calc  = wm_create_window("Nyx Calc", 492, 160, 296, 366, 0, 0, 0, calc_draw, calc_click, 0, 0);
-    win_t *w_set   = wm_create_window("Settings", 270, 96, 720, 430, 0, 0, 0, settings_draw, settings_click, settings_key, 0);
+    win_t *w_set   = wm_create_window("Settings", 270, 86, 720, 474, 0, 0, 0, settings_draw, settings_click, settings_key, 0);
     win_t *w_about = wm_create_window("About Nyx", 370, 130, 540, 360, 0, 0, 0, about_draw, 0, 0, 0);
     win_t *w_smon  = wm_create_window("Nyx Monitor", 260, 110, 560, 390, 0, 0, 0, sysmon_draw, 0, 0, 0);
     win_t *w_clk   = wm_create_window("Nyx Clock", 410, 140, 420, 330, 0, 0, 0, clock_draw, clock_click, 0, 0);
@@ -2131,6 +2377,7 @@ void apps_create_all(void) {
     win_t *w_vault = wm_create_window("Nyx Vault", 310, 120, 540, 350, 0, 0, 0, vault_draw, vault_click, vault_key, 0);
     win_t *w_view  = wm_create_window("Nyx Viewer", 250, 108, 660, 390, 1, 460, 260, viewer_draw, viewer_click, 0, 0);
     win_t *w_bak   = wm_create_window("Nyx Backup", 350, 140, 480, 290, 0, 0, 0, backup_draw, backup_click, 0, 0);
+    win_t *w_store = wm_create_window("App Store", 210, 86, 820, 500, 1, 620, 360, appstore_draw, appstore_click, 0, 0);
 
     if (w_term)  wm_set_window_meta(w_term->id,  "Ctrl+T", "CAP_ADMIN",   0);
     if (w_files) wm_set_window_meta(w_files->id, "Ctrl+F", "CAP_FS_RW",   0);
@@ -2147,6 +2394,7 @@ void apps_create_all(void) {
     if (w_vault) wm_set_window_meta(w_vault->id, "",       "CAP_FS_RW",   0);
     if (w_view)  wm_set_window_meta(w_view->id,  "",       "CAP_FS_READ", 0);
     if (w_bak)   wm_set_window_meta(w_bak->id,   "",       "CAP_FS_RW",   0);
+    if (w_store) wm_set_window_meta(w_store->id, "",       "CAP_FS_RW",   0);
 
     if (w_files) w_files->visible = 0;
     if (w_mon)   w_mon->visible   = 0;
@@ -2162,6 +2410,7 @@ void apps_create_all(void) {
     if (w_vault) w_vault->visible = 0;
     if (w_view)  w_view->visible  = 0;
     if (w_bak)   w_bak->visible   = 0;
+    if (w_store) w_store->visible = 0;
 
     if (w_term) wm_open_or_focus(w_term->id);
 }

@@ -17,6 +17,9 @@
 #define KEY_CTRL_SPACE ((char)0x89)
 #define KEY_UP         ((char)0x8A)
 #define KEY_DOWN       ((char)0x8B)
+#define KEY_LEFT       ((char)0x8C)
+#define KEY_RIGHT      ((char)0x8D)
+#define KEY_SUPER      ((char)0x8E)
 
 void keyboard_init(void);
 void keyboard_print_prompt(void);

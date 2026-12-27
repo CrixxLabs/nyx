@@ -1,4 +1,4 @@
-/* Nyx Kernel — Higher-Half x86_64 Linker Script (Limine Boot Protocol) */
+/* Nyx Kernel - Higher-Half x86_64 Linker Script (Limine Boot Protocol) */
 
 OUTPUT_FORMAT(elf64-x86-64)
 OUTPUT_ARCH(i386:x86-64)

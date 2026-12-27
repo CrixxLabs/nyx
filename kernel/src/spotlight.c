@@ -1,6 +1,9 @@
 #include "spotlight.h"
 #include "compositor.h"
 #include "font_aa.h"
+#include "icons.h"
+#include "appstore.h"
+#include "spring.h"
 #include "wm.h"
 #include "apps.h"
 #include "nyxfs.h"
@@ -239,8 +242,8 @@ static void rebuild_results(void) {
         push_res(r);
     }
 
-    /* 2. All 15 native apps */
-    static const struct { int id; const char *name; const char *kw; const char *cap; } apps[15] = {
+    /* 2. All 16 native apps (incl. App Store) */
+    static const struct { int id; const char *name; const char *kw; const char *cap; } apps[16] = {
         { 0,  "Terminal",        "shell cli bash term cmd",       "ADMIN" },
         { 1,  "Files - NyxFS",   "explorer folder dir files",     "FS" },
         { 2,  "Privacy & Tasks", "caps tasks cr3 net kill",       "ADMIN" },
@@ -256,8 +259,9 @@ static void rebuild_results(void) {
         { 12, "Nyx Vault",       "password secret crypto vault",  "FS" },
         { 13, "Nyx Viewer",      "hex dump read inspect viewer",  "FS" },
         { 14, "Nyx Backup",      "snapshot restore backup conf",  "FS" },
+        { 15, "App Store",       "store install get apps market", "FS" },
     };
-    for (int i = 0; i < 15; i++) {
+    for (int i = 0; i < 16; i++) {
         int s1 = match_score(apps[i].name, g_query);
         int s2 = match_score(apps[i].kw, g_query);
         int sc = (s1 > s2) ? s1 : s2;
@@ -391,54 +395,53 @@ int spotlight_is_open(void) {
 
 void spotlight_draw(int mx, int my) {
     if (!g_open) return;
+    int lt = gfx_is_light();
+    int r = gfx_radius(14);
     int x = sp_x(), y = sp_y();
     int row_h = 42;
     int h = 58 + (g_rcount > 0 ? g_rcount * row_h + 10 : 38);
-    uint32_t acc = og_accent(), acc_glow = og_accent_glow(), acc_soft = og_accent_soft();
+    uint32_t acc = og_accent(), acc_soft = og_accent_soft_ui();
 
-    gfx_rect_alpha(0, 0, gfx_width(), gfx_height(), 0x050508, 100);
-    gfx_shadow_rounded(x, y, SP_W, h, 14, 14, 160);
-    gfx_blur_rect(x, y, SP_W, h, 6);
-    gfx_rounded_rect(x, y, SP_W, h, 14, OG_SURFACE_GLASS, 240);
-    gfx_rounded_outline(x, y, SP_W, h, 14, acc);
+    gfx_rect_alpha(0, 0, gfx_width(), gfx_height(), lt ? 0x1E293B : 0x050508, lt ? 52 : 100);
+    gfx_shadow_rounded(x, y, SP_W, h, r, 14, lt ? 68 : 160);
+    gfx_frosted_rect(x, y, SP_W, h, r, og_glass_bg(), gfx_glass_alpha(lt ? 190 : 210));
+    gfx_rect_alpha(x + r, y + 1, SP_W - r * 2, 1, 0xFFFFFF, lt ? 235 : 80);
+    gfx_rounded_outline_alpha(x, y, SP_W, h, r, lt ? 0xFFFFFF : og_border_strong(), lt ? 210 : 175);
 
-    /* Search icon circle + handle */
-    gfx_circle_aa(x + 28, y + 27, 7, acc_glow, 220);
-    gfx_circle_aa(x + 28, y + 27, 5, OG_SURFACE_GLASS, 255);
-    gfx_line_aa(x + 33, y + 32, x + 38, y + 37, acc_glow);
+    icon_search(x + 28, y + 26, acc);
 
-    gfx_text(x + 50, y + 19, (g_qlen > 0) ? g_query : "Search apps, files, settings, commands, or math...",
-             (g_qlen > 0) ? OG_TEXT : OG_TEXT_DIM, &g_font_ui_bold);
+    gfx_text(x + 50, y + 18, (g_qlen > 0) ? g_query : "Search apps, files, settings, commands, or math...",
+             (g_qlen > 0) ? og_ink() : og_ink_dim(), &g_font_ui_bold);
     if (g_qlen > 0) {
         int cx = x + 50 + gfx_text_measure(g_query, &g_font_ui_bold) + 2;
-        gfx_rounded_rect(cx, y + 19, 2, 16, 1, acc_glow, 240);
+        gfx_rounded_rect(cx, y + 18, 2, 16, 1, acc, 240);
     }
 
-    gfx_text(x + SP_W - 64, y + 21, "ESC", OG_TEXT_DIM, &g_font_mono);
-    gfx_rect_alpha(x + 14, y + 52, SP_W - 28, 1, OG_BORDER_SUBTLE, 200);
+    gfx_text(x + SP_W - 58, y + 20, "ESC", og_ink_dim(), &g_font_mono);
+    gfx_rect_alpha(x + 14, y + 50, SP_W - 28, 1, og_border_col(), 180);
 
     if (g_rcount == 0) {
-        gfx_text(x + 24, y + 66, "No matching results.", OG_TEXT_MUTED, &g_font_ui);
+        gfx_text(x + 24, y + 66, "No matching results.", og_ink_muted(), &g_font_ui);
         return;
     }
 
     for (int i = 0; i < g_rcount; i++) {
-        int ry = y + 58 + i * row_h;
+        int ry = y + 56 + i * row_h;
         int hov = (mx >= x + 8 && mx < x + SP_W - 8 && my >= ry && my < ry + row_h - 4);
         int active = (i == g_sel || hov);
         if (active) {
-            gfx_rounded_rect(x + 8, ry, SP_W - 16, row_h - 4, 8, acc_soft, 225);
-            gfx_rounded_outline(x + 8, ry, SP_W - 16, row_h - 4, 8, acc);
+            gfx_rounded_rect(x + 8, ry, SP_W - 16, row_h - 4, 8, acc_soft, 215);
+            gfx_rounded_outline_alpha(x + 8, ry, SP_W - 16, row_h - 4, 8, acc, 170);
         }
-        gfx_text_clipped(x + 20, ry + 5, SP_W - 110, g_res[i].title, OG_TEXT, &g_font_ui_bold);
-        gfx_text_clipped(x + 20, ry + 21, SP_W - 110, g_res[i].sub, OG_TEXT_MUTED, &g_font_ui);
+        gfx_text_clipped(x + 20, ry + 5, SP_W - 110, g_res[i].title, og_ink(), &g_font_ui_bold);
+        gfx_text_clipped(x + 20, ry + 21, SP_W - 110, g_res[i].sub, og_ink_muted(), &g_font_ui);
 
-        uint32_t bcol = OG_OK_GREEN;
-        if (g_res[i].badge[0] == 'N' && g_res[i].badge[1] == 'E') bcol = acc_glow;
-        else if (g_res[i].badge[0] == 'F' && g_res[i].badge[1] == 'S') bcol = 0x38BDF8;
-        else if (g_res[i].badge[0] == 'G') bcol = 0xFBBF24;
-        gfx_rounded_rect(x + SP_W - 76, ry + 10, 56, 18, 5, OG_SURFACE_DARK, 240);
-        gfx_rounded_outline(x + SP_W - 76, ry + 10, 56, 18, 5, bcol);
+        uint32_t bcol = lt ? 0x059669 : OG_OK_GREEN;
+        if (g_res[i].badge[0] == 'N' && g_res[i].badge[1] == 'E') bcol = lt ? 0xE11D48 : 0xFF2855;
+        else if (g_res[i].badge[0] == 'F' && g_res[i].badge[1] == 'S') bcol = lt ? 0x0284C7 : 0x38BDF8;
+        else if (g_res[i].badge[0] == 'G') bcol = lt ? 0xD97706 : 0xFBBF24;
+        gfx_rounded_rect(x + SP_W - 76, ry + 10, 56, 18, 5, og_tile_bg(), 235);
+        gfx_rounded_outline_alpha(x + SP_W - 76, ry + 10, 56, 18, 5, bcol, 160);
         int bw = gfx_text_measure(g_res[i].badge, &g_font_mono);
         gfx_text(x + SP_W - 76 + (56 - bw) / 2, ry + 12, g_res[i].badge, bcol, &g_font_mono);
     }

@@ -104,9 +104,11 @@ static int parse_status_code(const char *status_line) {
     return code;
 }
 
-static void extract_header_summary(const char *hdrs, size_t hdrs_len, char *out, size_t cap) {
+static void extract_header_summary(const char *hdrs, size_t hdrs_len, char *out, size_t cap,
+                                   char *out_loc, size_t loc_cap) {
     size_t out_pos = 0;
     out[0] = '\0';
+    if (out_loc && loc_cap > 0) out_loc[0] = '\0';
     size_t i = 0;
 
     while (i < hdrs_len) {
@@ -123,6 +125,14 @@ static void extract_header_summary(const char *hdrs, size_t hdrs_len, char *out,
         if (len >= sizeof(line)) len = sizeof(line) - 1;
         memcpy(line, hdrs + line_start, len);
         line[len] = '\0';
+
+        if (h_strncase_starts(line, "location:") && out_loc && loc_cap > 0) {
+            const char *val = line + 9;
+            while (*val == ' ' || *val == '\t') val++;
+            size_t lp = 0;
+            while (val[lp] && lp + 1 < loc_cap) { out_loc[lp] = val[lp]; lp++; }
+            out_loc[lp] = '\0';
+        }
 
         if (h_strncase_starts(line, "content-type:") ||
             h_strncase_starts(line, "content-length:") ||
@@ -163,7 +173,7 @@ int http_get(const char *url, http_response_t *out, char *body_buf, size_t body_
     h_append(req, sizeof(req), &rpos, parsed.path);
     h_append(req, sizeof(req), &rpos, " HTTP/1.0\r\nHost: ");
     h_append(req, sizeof(req), &rpos, parsed.host);
-    h_append(req, sizeof(req), &rpos, "\r\nUser-Agent: NyxOS/0.2\r\nConnection: close\r\n\r\n");
+    h_append(req, sizeof(req), &rpos, "\r\nUser-Agent: NyxOS/4.2\r\nConnection: close\r\n\r\n");
 
     if (net_tcp_send(req, h_strlen(req)) < 0) {
         net_tcp_close();
@@ -220,7 +230,14 @@ int http_get(const char *url, http_response_t *out, char *body_buf, size_t body_
 
     if (hdr_end > hdr_start) {
         extract_header_summary(g_http_raw + hdr_start, hdr_end - hdr_start,
-                               out->headers_summary, sizeof(out->headers_summary));
+                               out->headers_summary, sizeof(out->headers_summary),
+                               out->location, sizeof(out->location));
+    }
+    if ((out->status_code == 301 || out->status_code == 302 ||
+         out->status_code == 303 || out->status_code == 307 ||
+         out->status_code == 308) &&
+        h_strncase_starts(out->location, "https://")) {
+        out->redirect_https = 1;
     }
 
     if (body_off < total) {

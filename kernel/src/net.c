@@ -875,6 +875,8 @@ int net_udp_send(uint32_t dst_ip_host, uint16_t src_port, uint16_t dst_port,
     if (resolve_next_hop_mac(dst_ip_host, dst_mac) != 0) return -1;
 
     uint8_t pkt[sizeof(eth_hdr_t) + sizeof(ipv4_hdr_t) + sizeof(udp_hdr_t) + 1400];
+    size_t hdr_sz  = sizeof(eth_hdr_t) + sizeof(ipv4_hdr_t) + sizeof(udp_hdr_t);
+    memset(pkt, 0, hdr_sz);
     size_t udp_len = sizeof(udp_hdr_t) + len;
     size_t total   = sizeof(eth_hdr_t) + sizeof(ipv4_hdr_t) + udp_len;
 
@@ -886,14 +888,17 @@ int net_udp_send(uint32_t dst_ip_host, uint16_t src_port, uint16_t dst_port,
     memcpy(eth->src, g_mac, 6);
     eth->ethertype = htons(ETH_TYPE_IPV4);
 
-    ip->ver_ihl   = 0x45;
-    ip->total_len = htons((uint16_t)(sizeof(ipv4_hdr_t) + udp_len));
-    ip->id        = htons(0x4E58);
-    ip->ttl       = 64;
-    ip->proto     = IP_PROTO_UDP;
-    ip->src_ip    = htonl(NYX_IP_ADDR);
-    ip->dst_ip    = htonl(dst_ip_host);
-    ip->checksum  = ip_checksum(ip, sizeof(ipv4_hdr_t));
+    ip->ver_ihl    = 0x45;
+    ip->tos        = 0;
+    ip->total_len  = htons((uint16_t)(sizeof(ipv4_hdr_t) + udp_len));
+    ip->id         = htons(0x4E58);
+    ip->flags_frag = 0;
+    ip->ttl        = 64;
+    ip->proto      = IP_PROTO_UDP;
+    ip->checksum   = 0;
+    ip->src_ip     = htonl(NYX_IP_ADDR);
+    ip->dst_ip     = htonl(dst_ip_host);
+    ip->checksum   = ip_checksum(ip, sizeof(ipv4_hdr_t));
 
     udp->src_port = htons(src_port);
     udp->dst_port = htons(dst_port);
@@ -902,6 +907,20 @@ int net_udp_send(uint32_t dst_ip_host, uint16_t src_port, uint16_t dst_port,
 
     if (len > 0) {
         memcpy(pkt + sizeof(eth_hdr_t) + sizeof(ipv4_hdr_t) + sizeof(udp_hdr_t), data, len);
+    }
+
+    /* Compute proper RFC 768 UDP checksum over IPv4 pseudo-header + UDP segment */
+    {
+        tcp_pseudo_hdr_t ph;
+        ph.src_ip  = ip->src_ip;
+        ph.dst_ip  = ip->dst_ip;
+        ph.zero    = 0;
+        ph.proto   = IP_PROTO_UDP;
+        ph.tcp_len = udp->length;
+        uint32_t sum = checksum_acc(0, &ph, sizeof(ph));
+        sum = checksum_acc(sum, udp, udp_len);
+        uint16_t csum = checksum_fin(sum);
+        udp->checksum = (csum == 0) ? 0xFFFFU : csum;
     }
 
     if (e1000_send_raw(pkt, total) == 0) {
@@ -946,6 +965,15 @@ static size_t dns_skip_name(const uint8_t *msg, size_t msg_len, size_t off) {
     return msg_len;
 }
 
+static uint16_t g_dns_tx_seq = 1;
+
+static void dns_log_ip(uint32_t ip) {
+    serial_print_dec((ip >> 24) & 0xFF); serial_print(".");
+    serial_print_dec((ip >> 16) & 0xFF); serial_print(".");
+    serial_print_dec((ip >> 8) & 0xFF);  serial_print(".");
+    serial_print_dec(ip & 0xFF);
+}
+
 int net_dns_resolve(const char *domain, uint32_t *out_ip_host) {
     if (ghost_mode_enabled()) {
         ghost_record_drop();
@@ -956,11 +984,6 @@ int net_dns_resolve(const char *domain, uint32_t *out_ip_host) {
 
     uint8_t query[256];
     memset(query, 0, sizeof(query));
-
-    dns_hdr_t *hdr = (dns_hdr_t *)query;
-    hdr->id      = htons(0x4E58);
-    hdr->flags   = htons(0x0100);
-    hdr->qdcount = htons(1);
 
     size_t pos = sizeof(dns_hdr_t);
     const char *p = domain;
@@ -973,6 +996,7 @@ int net_dns_resolve(const char *domain, uint32_t *out_ip_host) {
             query[pos++] = (uint8_t)*p++;
             label_len++;
         }
+        if (label_len == 0) continue;
         query[len_pos] = label_len;
         if (*p == '.') p++;
     }
@@ -980,42 +1004,80 @@ int net_dns_resolve(const char *domain, uint32_t *out_ip_host) {
     query[pos++] = 0; query[pos++] = 1; /* A */
     query[pos++] = 0; query[pos++] = 1; /* IN */
 
-    uint16_t src_port = 49152;
-    if (net_udp_send(NYX_DNS_IP, src_port, 53, query, pos) != 0) return -1;
+    /* Ensure gateway ARP entry is primed before sending UDP DNS queries */
+    uint8_t gw_mac[6];
+    (void)resolve_next_hop_mac(NYX_DNS_IP, gw_mac);
 
-    uint8_t resp[512];
-    size_t rlen = 0;
-    if (net_udp_poll(src_port, resp, sizeof(resp), &rlen, 250) != 0) return -1;
-    if (rlen < sizeof(dns_hdr_t)) return -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        uint16_t tx_id    = (uint16_t)(0x4E50U + (g_dns_tx_seq & 0x0FFFU));
+        uint16_t src_port = (uint16_t)(49200U + (g_dns_tx_seq & 0x03FFU));
+        g_dns_tx_seq++;
 
-    const dns_hdr_t *rh = (const dns_hdr_t *)resp;
-    if (ntohs(rh->id) != 0x4E58 || ntohs(rh->ancount) == 0) return -1;
+        dns_hdr_t *hdr = (dns_hdr_t *)query;
+        hdr->id      = htons(tx_id);
+        hdr->flags   = htons(0x0100); /* RD=1 */
+        hdr->qdcount = htons(1);
+        hdr->ancount = 0;
+        hdr->nscount = 0;
+        hdr->arcount = 0;
 
-    size_t off = sizeof(dns_hdr_t);
-    uint16_t qdcount = ntohs(rh->qdcount);
-    uint16_t ancount = ntohs(rh->ancount);
-    for (uint16_t i = 0; i < qdcount; i++) {
-        off = dns_skip_name(resp, rlen, off) + 4;
-        if (off > rlen) return -1;
-    }
-
-    for (uint16_t i = 0; i < ancount; i++) {
-        off = dns_skip_name(resp, rlen, off);
-        if (off + 10 > rlen) return -1;
-        uint16_t rtype  = (uint16_t)(((uint16_t)resp[off] << 8) | resp[off + 1]);
-        uint16_t rclass = (uint16_t)(((uint16_t)resp[off + 2] << 8) | resp[off + 3]);
-        uint16_t rdlen  = (uint16_t)(((uint16_t)resp[off + 8] << 8) | resp[off + 9]);
-        off += 10;
-        if (off + rdlen > rlen) return -1;
-        if (rtype == 1 && rclass == 1 && rdlen == 4) {
-            *out_ip_host = ((uint32_t)resp[off] << 24) |
-                           ((uint32_t)resp[off + 1] << 16) |
-                           ((uint32_t)resp[off + 2] << 8) |
-                           (uint32_t)resp[off + 3];
-            return 0;
+        if (net_udp_send(NYX_DNS_IP, src_port, 53, query, pos) != 0) {
+            continue;
         }
-        off += rdlen;
+
+        uint8_t resp[512];
+        size_t rlen = 0;
+        if (net_udp_poll(src_port, resp, sizeof(resp), &rlen, 220) != 0) {
+            continue;
+        }
+        if (rlen < sizeof(dns_hdr_t)) continue;
+
+        const dns_hdr_t *rh = (const dns_hdr_t *)resp;
+        uint16_t rflags = ntohs(rh->flags);
+        if (ntohs(rh->id) != tx_id) continue;
+        if ((rflags & 0x000FU) != 0) continue; /* NXDOMAIN / SERVFAIL */
+        if (ntohs(rh->ancount) == 0) continue;
+
+        size_t off = sizeof(dns_hdr_t);
+        uint16_t qdcount = ntohs(rh->qdcount);
+        uint16_t ancount = ntohs(rh->ancount);
+        int parse_ok = 1;
+        for (uint16_t i = 0; i < qdcount; i++) {
+            off = dns_skip_name(resp, rlen, off);
+            if (off + 4 > rlen) { parse_ok = 0; break; }
+            off += 4;
+        }
+        if (!parse_ok) continue;
+
+        for (uint16_t i = 0; i < ancount; i++) {
+            off = dns_skip_name(resp, rlen, off);
+            if (off + 10 > rlen) break;
+            uint16_t rtype  = (uint16_t)(((uint16_t)resp[off] << 8) | resp[off + 1]);
+            uint16_t rclass = (uint16_t)(((uint16_t)resp[off + 2] << 8) | resp[off + 3]);
+            uint16_t rdlen  = (uint16_t)(((uint16_t)resp[off + 8] << 8) | resp[off + 9]);
+            off += 10;
+            if (off + rdlen > rlen) break;
+            if (rtype == 1 && rclass == 1 && rdlen == 4) {
+                uint32_t ip = ((uint32_t)resp[off] << 24) |
+                              ((uint32_t)resp[off + 1] << 16) |
+                              ((uint32_t)resp[off + 2] << 8) |
+                              (uint32_t)resp[off + 3];
+                *out_ip_host = ip;
+                serial_print("[OK] DNS resolved ");
+                serial_print(domain);
+                serial_print(" -> ");
+                dns_log_ip(ip);
+                serial_print("\n");
+                return 0;
+            }
+            /* Skip CNAME / AAAA / other RR cleanly to reach subsequent A records */
+            off += rdlen;
+        }
     }
+
+    serial_print("[ERR] DNS failed for ");
+    serial_print(domain);
+    serial_print(" (10.0.2.3:53)\n");
     return -1;
 }
 

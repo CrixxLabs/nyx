@@ -18,10 +18,15 @@ typedef struct nyx_config {
     char                  pin[NYX_PIN_MAX];
     nyx_privacy_profile_t profile;
     og_theme_t            theme;
+    og_style_t            style;
     og_wallpaper_t        wallpaper;
+    og_glass_t            glass_intensity;
+    og_corner_t           corner_style;
+    int                   dock_size;       /* 0=Small, 1=Medium, 2=Large */
+    int                   dock_mag;        /* 0=Off, 1=On */
     int                   sound_enabled;
-    int                   net_gate_enabled; /* 1 = CAP_NET enforced/active, 0 = blocked */
-    int                   live_mode;        /* 1 = Try Live (skip persistent disk writes) */
+    int                   net_gate_enabled;
+    int                   live_mode;
     int                   setup_done;
 } nyx_config_t;
 

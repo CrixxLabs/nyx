@@ -154,12 +154,20 @@ static void keyboard_irq_handler(struct interrupt_frame *frame) {
     }
     if (g_extended) {
         g_extended = 0;
+        /* Track extended Right Ctrl / Right Alt press & release */
+        if (scancode == 0x1D) { g_ctrl = 1; return; }
+        if (scancode == 0x9D) { g_ctrl = 0; return; }
+        if (scancode == 0x38) { g_alt  = 1; return; }
+        if (scancode == 0xB8) { g_alt  = 0; return; }
         if (g_gui_mode && !(scancode & 0x80)) {
             char gch = 0;
             if (g_alt && scancode == 0x4B)      gch = KEY_ALT_LEFT;
             else if (g_alt && scancode == 0x4D) gch = KEY_ALT_RIGHT;
+            else if (scancode == 0x4B)          gch = KEY_LEFT;
+            else if (scancode == 0x4D)          gch = KEY_RIGHT;
             else if (scancode == 0x48)          gch = KEY_UP;
             else if (scancode == 0x50)          gch = KEY_DOWN;
+            else if (scancode == 0x5B || scancode == 0x5C) gch = KEY_SUPER;
             if (gch != 0) {
                 size_t next = (g_key_head + 1) % KEY_QUEUE_SIZE;
                 if (next != g_key_tail) {
